@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { MagpieDataError, parseCards } from "../lib/cards.ts";
+import { bar, cardDetailLines, cardReading, footerLabel, isFreePlan, matchCard, tierTone, windowRemaining } from "../lib/format.ts";
+import { en, pickStrings, zh } from "../lib/i18n.ts";
+
+const NOW = Date.parse("2026-12-23T04:00:00Z");
+
+test("parseCards: malformed top-level shape fails loudly", () => {
+	assert.throws(() => parseCards({ object: "list" }), MagpieDataError);
+	assert.throws(() => parseCards(null), MagpieDataError);
+});
+
+test("parseCards: identity-less cards are skipped, others kept", () => {
+	const cards = parseCards({ data: [{ name: "无名" }, { provider: " chan-b ", balance: "$12.34" }] });
+	assert.equal(cards.length, 1);
+	assert.equal(cards[0].provider, "chan-b");
+});
+
+test("parseCards: missing/non-array windows stay undefined", () => {
+	assert.equal(parseCards({ data: [{ provider: "a" }] })[0].windows, undefined);
+	assert.equal(parseCards({ data: [{ provider: "a", windows: null }] })[0].windows, undefined);
+	assert.equal(parseCards({ data: [{ provider: "a", windows: "x" }] })[0].windows, undefined);
+});
+
+test("parseCards: wrongly typed flags degrade window readings to unknown", () => {
+	const [card] = parseCards({ data: [{ provider: "a", windows: [{ name: "w", used: 10, unlimited: "yes" }] }] });
+	assert.ok(card.windows);
+	assert.equal(card.windows[0].used, undefined);
+	assert.equal(card.windows[0].unlimited, undefined);
+});
+
+test("matchCard: prefix ownership, longest prefix wins", () => {
+	const cards = parseCards({ data: [{ provider: "chan-a" }, { provider: "chan-a/sub-x" }, { provider: "plain" }] });
+	assert.equal(matchCard(cards, "chan-a/sub-x/any-alias")?.provider, "chan-a/sub-x");
+	assert.equal(matchCard(cards, "plain/gpt-x")?.provider, "plain");
+	assert.equal(matchCard(cards, "chan-a/m2")?.provider, "chan-a");
+	assert.equal(matchCard(cards, "grp/model-x"), undefined);
+	assert.equal(matchCard(cards, "chan-a/sub-x")?.provider, "chan-a"); // only full `provider/` prefix segments match
+});
+
+test("windowRemaining: unlimited/wallet/out-of-range/remaining precedence", () => {
+	assert.equal(windowRemaining({ unlimited: true }), Infinity);
+	assert.equal(windowRemaining({ balance: 5 }), undefined); // wallet without a limit: used is not a percentage
+	assert.equal(windowRemaining({ used: 120 }), undefined);
+	assert.equal(windowRemaining({ used: -3 }), undefined);
+	assert.equal(windowRemaining({ used: 40, remaining: 7 }), 7);
+	assert.equal(windowRemaining({ used: 40 }), 60);
+	assert.equal(windowRemaining({ balance: 5, limit: 10, amount: 4, used: 40 }), 60);
+	assert.equal(windowRemaining({ amount: 4, limit: 10 }), undefined); // no used/remaining: never fabricate a reading
+});
+
+test("cardReading: bottleneck minimum; lane/text rows excluded", () => {
+	const card = {
+		provider: "c1",
+		windows: [
+			{ name: "5h", used: 10 },
+			{ name: "7d", used: 98 },
+			{ name: "lane", used: 0, lane: "image" },
+			{ name: "today", text: true, used: 0 },
+		],
+	};
+	const reading = cardReading(card, NOW);
+	assert.equal(reading.percent, 2);
+	assert.equal(reading.stale, false);
+	assert.equal(reading.alert, true); // 2% ≤ 25% threshold
+});
+
+test("footerLabel: balance text, bottleneck percent with reset, stale marker", () => {
+	const wallet = { provider: "chan-b", name: "Wallet", balance: "$12.34" };
+	assert.equal(footerLabel(wallet, NOW, zh), "Wallet $12.34");
+	const later = Date.parse("2026-12-23T13:00:00Z"); // readAt 14.5h old → aged out
+	const plan = {
+		provider: "chan-a/sub-x",
+		name: "Demo Card",
+		readAt: "2026-12-22T22:27:43Z",
+		windows: [{ name: "Team", used: 95.02, resetsAt: "2026-12-23T16:00:00Z" }],
+	};
+	assert.equal(footerLabel(plan, later, zh), "Demo Card ▏░░░░░░░ 剩 4.98% · 3h后重置（旧）");
+	const unknown = { provider: "x", name: "X", windows: [{ name: "?", display: "?" }] };
+	assert.equal(footerLabel(unknown, NOW, zh), "X 读数未知");
+	const held = { provider: "y", name: "Y", held: true, windows: [{ used: 0 }] };
+	assert.equal(footerLabel(held, NOW, zh), "Y 停派");
+});
+
+test("tierTone / bar: D-Hub bands and block glyphs", () => {
+	assert.equal(tierTone(undefined), "muted");
+	assert.equal(tierTone(Infinity), "success");
+	assert.equal(tierTone(60), "success");
+	assert.equal(tierTone(30), "warning");
+	assert.equal(tierTone(10), "error");
+	assert.equal(bar(100), "████████");
+	assert.equal(bar(50), "████░░░░");
+	assert.equal(bar(4.98), "▏░░░░░░░"); // tiny-but-nonzero stays visible
+	assert.equal(bar(0), "░░░░░░░░");
+	assert.equal(bar(Infinity), "∞∞∞");
+});
+
+test("alert: runs-out forecast within horizon, suppressed when stale", () => {
+	const burning = {
+		provider: "p", name: "P",
+		windows: [{ name: "w", used: 10, runsOut: 100, runsOutAt: "2026-12-25T04:00:00Z" }],
+	};
+	assert.equal(cardReading(burning, NOW).alert, true);
+	const sameAsReset = { provider: "p", windows: [{ used: 10, runsOut: 100, runsOutAt: "2026-12-23T06:00:00Z", resetsAt: "2026-12-23T06:00:00Z" }] };
+	assert.equal(cardReading(sameAsReset, NOW).alert, false); // runsOut == reset: not a burn-out signal
+	const staleBurning = { ...burning, error: "x" };
+	assert.equal(cardReading(staleBurning, NOW).alert, false);
+});
+
+test("isFreePlan: plan/provider/name keywords", () => {
+	assert.equal(isFreePlan({ provider: "chan", plan: "Free Trial" }), true);
+	assert.equal(isFreePlan({ provider: "freebox" }), true);
+	assert.equal(isFreePlan({ provider: "chan", name: "体验版" }), true);
+	assert.equal(isFreePlan({ provider: "chan", plan: "Pro" }), false);
+});
+
+test("pickStrings: LC_ALL/LC_MESSAGES/LANG then ICU locale; zh* → Chinese, else English", () => {
+	assert.equal(pickStrings({}, "zh-CN"), zh);
+	assert.equal(pickStrings({}, "en-US"), en);
+	assert.equal(pickStrings({ LANG: "zh_TW.UTF-8" }, "en-US"), zh);
+	assert.equal(pickStrings({ LANG: "en_US.UTF-8", LC_MESSAGES: "zh_CN.UTF-8" }, "en-US"), zh);
+	assert.equal(pickStrings({ LC_ALL: "C" }, "zh-CN"), en); // LC_ALL wins over ICU
+	assert.equal(pickStrings({}, ""), en); // empty resolved locale falls back to English
+});
+
+test("strings: English footer and detail keep the same semantics", () => {
+	const plan = {
+		provider: "chan-a/sub-x",
+		name: "Demo Card",
+		readAt: "2026-12-22T22:27:43Z",
+		windows: [{ name: "Team", used: 95.02, resetsAt: "2026-12-23T16:00:00Z" }],
+	};
+	const later = Date.parse("2026-12-23T13:00:00Z");
+	assert.equal(footerLabel(plan, later, en), "Demo Card ▏░░░░░░░ 4.98% left · resets in 3h (stale)");
+	const held = { provider: "y", name: "Y", held: true, windows: [{ used: 0 }] };
+	assert.equal(footerLabel(held, NOW, en), "Y paused");
+	const lines = cardDetailLines(plan, later, en);
+	assert.ok(lines.some(l => l.startsWith("read at: ")));
+	assert.ok(lines.some(l => l.startsWith("Team: ")));
+	assert.ok(lines.some(l => l.includes("resets in 3h")));
+});
+
+test("matchCard: duplicate providers prefer the healthy card with readings", () => {
+	const cards = parseCards({
+		data: [
+			{ provider: "dup/plan", error: "no window", windows: [] },
+			{ provider: "dup/plan", readAt: "2026-12-23T07:29:13Z", windows: [{ name: "Team", used: 96.28 }] },
+		],
+	});
+	assert.equal(matchCard(cards, "dup/plan/alias")?.windows?.[0]?.used, 96.28);
+	assert.equal(matchCard(cards, "other/model"), undefined);
+	const onlyErrored = parseCards({ data: [{ provider: "dup/plan", error: "no window", windows: [] }] });
+	assert.equal(matchCard(onlyErrored, "dup/plan/alias")?.error, "no window");
+});
