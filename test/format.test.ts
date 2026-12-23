@@ -6,6 +6,27 @@ import { en, pickStrings, zh } from "../lib/i18n.ts";
 
 const NOW = Date.parse("2026-12-23T04:00:00Z");
 
+test("reset countdown rounds days and hours to one decimal", () => {
+	const day = 86_400_000;
+	for (const [ms, chinese, english] of [
+		[6.54 * day, "6.5 天", "6.5d"],
+		[6.55 * day, "6.6 天", "6.6d"],
+		[6.99 * day, "7 天", "7d"],
+		[7 * day, "7 天", "7d"],
+		[day, "1 天", "1d"],
+		[day - 1, "24 小时", "24h"],
+		[day / 16, "1.5 小时", "1.5h"],
+		[1, "1 分钟", "1m"],
+	] as const) {
+		const resetsAt = new Date(NOW + ms).toISOString();
+		const card = { provider: "demo", windows: [{ used: 20, resetsAt }] };
+		for (const [locale, text] of [[zh, `${chinese}后重置`], [en, `resets in ${english}`]] as const) {
+			assert.ok(footerLabel(card, NOW, locale).endsWith(text), text);
+			assert.ok(cardDetailLines(card, NOW, locale).some(line => line.endsWith(text)), text);
+		}
+	}
+});
+
 test("parseCards: malformed top-level shape fails loudly", () => {
 	assert.throws(() => parseCards({ object: "list" }), MagpieDataError);
 	assert.throws(() => parseCards(null), MagpieDataError);
@@ -76,7 +97,7 @@ test("footerLabel: balance text, bottleneck percent with reset, stale marker", (
 		readAt: "2026-12-22T22:27:43Z",
 		windows: [{ name: "Team", used: 95.02, resetsAt: "2026-12-23T16:00:00Z" }],
 	};
-	assert.equal(footerLabel(plan, later, zh), "Demo Card ▏░░░░░░░ 剩 4.98% · 3h后重置（旧）");
+	assert.equal(footerLabel(plan, later, zh), "Demo Card ▏░░░░░░░ 剩 4.98% · 3 小时后重置（旧）");
 	const unknown = { provider: "x", name: "X", windows: [{ name: "?", display: "?" }] };
 	assert.equal(footerLabel(unknown, NOW, zh), "X 读数未知");
 	const held = { provider: "y", name: "Y", held: true, windows: [{ used: 0 }] };

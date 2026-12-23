@@ -21,6 +21,9 @@ export const zh = {
 	// footer label
 	footerQuota: (name: string, bar: string, pct: string, reset: string, mark: string) =>
 		`${name} ${bar} 剩 ${pct}${reset}${mark}`,
+	minute: " 分钟",
+	hour: " 小时",
+	day: " 天",
 	resetIn: (when: string) => ` · ${when}后重置`,
 	// detail lines
 	channel: "渠道：",
@@ -37,7 +40,6 @@ export const zh = {
 	noWindows: "窗口：未返回（不代表无限额或满额）。",
 	unnamedWindow: "未命名窗口",
 	unlimited: "无限额",
-	usedPartial: (used: number) => `已用 ${used}%（口径不完整）`,
 	remainingShort: (pct: string) => `剩余 ${pct}`,
 	wallet: (text: string) => `钱包 ${text}`,
 	amount: (a: number, l: number, unit: string) => `计量 ${a} / ${l}${unit ? ` ${unit}` : ""}`,
@@ -71,6 +73,9 @@ export const en: Strings = {
 	sepName: ": ",
 	sepSemi: "; ",
 	footerQuota: (name, bar, pct, reset, mark) => `${name} ${bar} ${pct} left${reset}${mark}`,
+	minute: "m",
+	hour: "h",
+	day: "d",
 	resetIn: when => ` · resets in ${when}`,
 	channel: "channel: ",
 	kind: "kind: ",
@@ -86,7 +91,6 @@ export const en: Strings = {
 	noWindows: "windows: none returned (neither unlimited nor full).",
 	unnamedWindow: "unnamed",
 	unlimited: "unlimited",
-	usedPartial: used => `used ${used}% (incomplete reading)`,
 	remainingShort: pct => `${pct} left`,
 	wallet: text => `wallet ${text}`,
 	amount: (a, l, unit) => `meter ${a} / ${l}${unit ? ` ${unit}` : ""}`,

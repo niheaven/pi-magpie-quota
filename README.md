@@ -23,10 +23,11 @@ To try a local checkout without installing it, run `pi -e ./index.ts` from the r
 
 - **Data source** — `GET {root}/v1/magpie/quotas/cards`; root and key come from the host's `magpie` provider credentials.
 - **Ownership** — a model belongs to the card whose `provider` is a prefix segment of the model id (longest prefix wins; when the gateway lists the same provider twice, the error-free card with readings wins).
-- **Routing groups** — request aliases like `auto/deepseek-flash` that match no card fall back to the actual model reported by the last `X-Magpie-Model` response header; the label is suffixed `·last-route` (`·上次路由` in Chinese).
-- **Footer label** — balance cards show the money text; quota cards show a block progress bar, the bottleneck window's remaining percent and the nearest reset countdown. A theme-colored dot marks the tier (green ≥50%, yellow 25–50%, red <25%); `⚠` fires at ≤25% remaining or when the gateway's spend forecast burns the window out within a week; stale readings are marked stale; free plans get a `·free` suffix.
-- **Refresh** — once per session start, model switch, and completed user turn, served from a 60 s TTL cache; no idle polling, no timers.
-- **`/magpie`** — force-refreshes, then lists every card with the current model's card pinned first (`▸`); pick a card for its full window detail, refresh from within the browser, or close.
+- **Routing groups** — If the model ID matches no card, the footer uses `X-Magpie-Model` from the latest successful HTTP response that supplied it for this selection. Switching models clears `·last-route` until the gateway reports a new route.
+- **Footer** — Wallets show their balance. The bar shows the lowest remaining percentage across shared limits, alongside that window’s reset time when available. `⚠` flags low quota (≤25%) or upcoming expiry within a week. Stale readings have a muted dot and a `(stale)` marker. Free plans show `·free`.
+- **Reset countdown** — The footer and `/magpie` details round times under an hour up to the next whole minute. Longer times use hours or, from 24 hours onward, days. Both round to one decimal place and omit trailing zeros (`1.5h`, `6.5d`, `7d`).
+- **Refresh** — Session start, model changes, new routes and completed user turns reuse results for 60 seconds. If a request fails, previous readings for the same gateway and key appear as stale. Use `/magpie` to retry immediately.
+- **`/magpie`** — Refresh the list and open a card for details. The current card appears first (`▸`). Each provider keeps all cards with quota or balance data, including zero values. If none have readings, one card remains for troubleshooting.
 - **Language** — the UI language is chosen at load from the host locale (`LC_ALL` > `LC_MESSAGES` > `LANG` > ICU locale): `zh*` renders Chinese, anything else English.
 
 ## Limitations
@@ -42,7 +43,7 @@ index.ts          extension entry: events, footer painting, /magpie browser
 lib/cards.ts      cards endpoint read (5s timeout, 60s TTL, dedup, keep-last-on-error) + tolerant decoder
 lib/format.ts     pure projection: model matching, bottleneck reading, progress bar, labels, detail lines
 lib/i18n.ts       zh/en string tables and locale selection
-test/format.test.ts   node --test, pure functions, synthetic data only
+test/             Formatting, cache, event and menu tests with synthetic data
 ```
 
 ## Development

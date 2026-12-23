@@ -122,8 +122,13 @@ export interface CardsSnapshot {
 }
 
 const TTL = 60_000;
-let cache: CardsSnapshot & { root: string; key: string } | undefined;
-let inflight: Promise<CardsSnapshot> | undefined;
+interface CardCache {
+	root: string;
+	key: string;
+	snapshot?: CardsSnapshot;
+	pending?: Promise<CardsSnapshot>;
+}
+let active: CardCache | undefined;
 
 /**
  * Read cards: 60s TTL, concurrent-call dedup, and on failure keep the previous
@@ -131,10 +136,12 @@ let inflight: Promise<CardsSnapshot> | undefined;
  * the TTL expires; a cache from old credentials never leaks into a new gateway.
  */
 export async function readCards(root: string, key: string, force = false): Promise<CardsSnapshot> {
-	const fresh = cache && cache.root === root && cache.key === key && Date.now() - cache.at < TTL;
-	if (!force && fresh && cache) return cache;
-	if (inflight) return inflight;
-	inflight = (async () => {
+	if (active?.root !== root || active.key !== key) active = { root, key };
+	const cache = active;
+	if (cache.pending) return cache.pending;
+	const previous = cache.snapshot;
+	if (!force && previous && Date.now() - previous.at < TTL) return previous;
+	cache.pending = (async () => {
 		let next: CardsSnapshot;
 		try {
 			const res = await fetch(`${root}/v1/magpie/quotas/cards`, {
@@ -148,13 +155,11 @@ export async function readCards(root: string, key: string, force = false): Promi
 			const message = error instanceof MagpieDataError
 				? error.message
 				: S.queryFailed;
-			next = cache && cache.root === root && cache.key === key
-				? { cards: cache.cards, error: message, at: Date.now() }
-				: { error: message, at: Date.now() };
+			const cards = previous?.cards?.map(card => ({ ...card, error: card.error ?? message }));
+			next = { cards, error: message, at: Date.now() };
 		}
-		cache = { ...next, root, key };
-		inflight = undefined;
-		return cache;
-	})();
-	return inflight;
+		cache.snapshot = next;
+		return next;
+	})().finally(() => { cache.pending = undefined; });
+	return cache.pending;
 }
