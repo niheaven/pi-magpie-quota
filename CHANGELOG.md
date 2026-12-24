@@ -9,11 +9,16 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Use Right or Enter to open a card or route, Left to return to the previous selection and Esc to close the menu.
 - The trend shows its first and last readings, sample span and latest change. A hint appears while the second reading is pending.
+- GitHub Actions checks formatting, lint, types and tests on Node.js 24 and 26.
+- Dependabot groups weekly npm and GitHub Actions updates. Its npm pull requests can apply Biome migrations and formatting fixes automatically.
 
 ### Changed
 
 - Card details group account information and quota windows. Compact usage rows distinguish normal, slightly fast and excessive consumption.
 - Open details update when history arrives, keeping the selected action in focus.
+- The minimum Node.js version is now 22.19.0 to match the Pi SDK.
+- `npm run check` now runs Biome. Run `npm run typecheck` and `npm test` separately for type checking and tests.
+- The lockfile uses the public npm registry. The test command now discovers both TypeScript and JavaScript tests on Node.js 24.
 
 ### Fixed
 

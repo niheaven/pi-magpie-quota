@@ -1,19 +1,22 @@
 # Magpie Quota for Pi
 
+[![Version](https://img.shields.io/github/package-json/v/niheaven/pi-magpie-quota)](CHANGELOG.md)
+[![CI](https://github.com/niheaven/pi-magpie-quota/actions/workflows/ci.yml/badge.svg)](https://github.com/niheaven/pi-magpie-quota/actions/workflows/ci.yml)
+
 [中文说明](README.zh-CN.md) · [MIT License](LICENSE)
 
 See the remaining quota or balance for your selected [Magpie](https://github.com/yetone/magpie) model in the [Pi](https://github.com/earendil-works/pi) footer. Run `/magpie` to inspect quota windows and reset times. The footer clears when you switch providers.
 
 ## Install
 
-Requires Pi 1.10 or later and Node.js 20 or later.
+Requires Pi 1.10 or later and Node.js 22.19.0 or later.
 
 1. In Magpie, open **Agents** and turn on **Pi**.
 2. Install the extension from your terminal.
 
-   ```bash
-   pi install git:github.com/niheaven/pi-magpie-quota
-   ```
+    ```bash
+    pi install git:github.com/niheaven/pi-magpie-quota
+    ```
 
 3. Start Pi or run `/reload` in an existing session. Select a model from the `magpie` provider.
 
@@ -66,7 +69,10 @@ test/             Formatting, cache, event and menu tests with synthetic data
 ## Development
 
 ```bash
-npm run check     # tsc --noEmit + node --test
+npm ci
+npm run check       # Biome formatting, lint and imports
+npm run typecheck
+npm test
 ```
 
 ## License

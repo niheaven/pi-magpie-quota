@@ -1,19 +1,22 @@
 # Magpie Quota for Pi
 
+[![版本](https://img.shields.io/github/package-json/v/niheaven/pi-magpie-quota)](CHANGELOG.md)
+[![CI](https://github.com/niheaven/pi-magpie-quota/actions/workflows/ci.yml/badge.svg)](https://github.com/niheaven/pi-magpie-quota/actions/workflows/ci.yml)
+
 [English](README.md) · [MIT 许可证](LICENSE)
 
 在 [Pi](https://github.com/earendil-works/pi) 页脚查看当前 [Magpie](https://github.com/yetone/magpie) 模型的剩余额度或余额。运行 `/magpie` 可查看各额度窗口和重置时间。切换到其他服务商时，页脚会清除这条信息。
 
 ## 安装
 
-需要 Pi 1.10 及以上版本和 Node.js 20 及以上版本。
+需要 Pi 1.10 及以上版本和 Node.js 22.19.0 及以上版本。
 
 1. 在 Magpie 的 **Agents** 页面打开 **Pi** 开关。
 2. 在终端运行以下命令安装扩展。
 
-   ```bash
-   pi install git:github.com/niheaven/pi-magpie-quota
-   ```
+    ```bash
+    pi install git:github.com/niheaven/pi-magpie-quota
+    ```
 
 3. 启动 Pi，或在已有会话中运行 `/reload`。选择 `magpie` 提供的模型。
 
@@ -66,7 +69,10 @@ test/            使用虚构数据测试格式、缓存、事件和菜单
 ## 开发
 
 ```bash
-npm run check     # tsc --noEmit + node --test
+npm ci
+npm run check       # Biome 格式、代码规范和导入顺序检查
+npm run typecheck
+npm test
 ```
 
 ## 许可证

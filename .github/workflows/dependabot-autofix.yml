@@ -1,0 +1,83 @@
+name: Dependabot autofix
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened]
+
+permissions:
+    contents: read
+
+jobs:
+    format:
+        if: >-
+            github.actor == 'dependabot[bot]' &&
+            github.event.pull_request.user.login == 'dependabot[bot]' &&
+            github.event.pull_request.head.repo.full_name ==
+            github.repository &&
+            startsWith(github.head_ref, 'dependabot/npm_and_yarn/')
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        outputs:
+            additions: ${{ steps.fix.outputs.additions }}
+        steps:
+            # yamllint disable-line rule:line-length
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ github.event.pull_request.head.sha }}
+                  persist-credentials: false
+            # yamllint disable-line rule:line-length
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - name: Migrate Biome and apply safe fixes
+              id: fix
+              run: |
+                  npx --no-install biome migrate --write
+                  npm run check -- --write
+                  node <<'NODE'
+                  const fs = require('node:fs');
+                  const { execFileSync } = require('node:child_process');
+                  const args = ['diff', '--name-only', '-z', '--diff-filter=M'];
+                  const files = execFileSync('git', args, { encoding: 'utf8' });
+                  const paths = files.split('\0').filter(Boolean);
+                  const additions = paths.map(path => ({
+                    path, contents: fs.readFileSync(path).toString('base64')
+                  }));
+                  if (additions.length) {
+                    const data = JSON.stringify(additions);
+                    const output = process.env.GITHUB_OUTPUT;
+                    fs.appendFileSync(output, `additions=${data}\n`);
+                  }
+                  NODE
+
+    # Keep the write token off the runner that installed PR dependencies.
+    commit:
+        needs: format
+        if: needs.format.outputs.additions != ''
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Commit fixes if the Dependabot branch is unchanged
+              env:
+                  GH_TOKEN: ${{ secrets.AUTOFIX_TOKEN }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  ADDITIONS: ${{ needs.format.outputs.additions }}
+              run: |
+                  if [ -z "$GH_TOKEN" ]; then
+                    echo '::warning::Missing Dependabot secret AUTOFIX_TOKEN.'
+                    exit 0
+                  fi
+                  jq -n '{
+                    query: ("mutation($input:CreateCommitOnBranchInput!){" +
+                      "createCommitOnBranch(input:$input){commit{oid}}}"),
+                    variables: {input: {
+                      branch: {
+                        repositoryNameWithOwner: env.GITHUB_REPOSITORY,
+                        refName: env.GITHUB_HEAD_REF
+                      },
+                      expectedHeadOid: env.HEAD_SHA,
+                      message: {headline: "chore: apply Biome fixes"},
+                      fileChanges: {additions: (env.ADDITIONS | fromjson)}
+                    }}
+                  }' | gh api graphql --input -
