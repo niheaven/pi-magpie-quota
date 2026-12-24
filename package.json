@@ -1,6 +1,6 @@
 {
 	"name": "pi-magpie-quota",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"description": "Pi extension: show the matching Magpie gateway card quota/balance in the footer when a magpie model is selected.",
 	"type": "module",
 	"license": "MIT",
@@ -33,10 +33,12 @@
 		"check": "npm run typecheck && npm test"
 	},
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": ">=1.10.0"
+		"@earendil-works/pi-coding-agent": ">=1.10.0",
+		"@earendil-works/pi-tui": ">=1.10.0"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "^1.11.0",
+		"@earendil-works/pi-tui": "^1.11.0",
 		"@types/node": "^26.6.12",
 		"typescript": "^7.1.2"
 	}

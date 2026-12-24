@@ -14,6 +14,19 @@ export const zh = {
 	staleMark: "（旧）",
 	alertMark: " ⚠",
 	group: "额度组",
+	threshold: "额度组已用达到",
+	granted: "赠送余额",
+	topped: "充值余额",
+	shared: "共享余额",
+	trend: "剩余趋势",
+	rate: "平均消耗",
+	elapsed: "时间进度",
+	consumed: "额度消耗",
+	ahead: "快于时间进度",
+	onPace: "未超时间进度",
+	updated: "已刷新",
+	unchanged: "已刷新，网关读数未更新",
+	refreshFailed: "刷新失败",
 	unknown: "读数未知",
 	lastRoute: " ·上次路由",
 	free: " ·free",
@@ -50,7 +63,7 @@ export const zh = {
 	points: "个百分点",
 	projected: "按近期用量预计耗尽还需",
 	lasting: "按近期用量可用至重置",
-	forecast: (time: string) => `余额预计 ${time}后耗尽`,
+	forecast: (time: string) => `余额预计可用 ${time}`,
 	peers: "同渠道额度对照",
 	otherFailure: "其他失败",
 	failed: "失败统计",
@@ -101,6 +114,19 @@ export const en: Strings = {
 	staleMark: " (stale)",
 	alertMark: " ⚠",
 	group: "group",
+	threshold: "Group usage reached",
+	granted: "Granted",
+	topped: "Topped up",
+	shared: "Shared balance",
+	trend: "Remaining trend",
+	rate: "Average use",
+	elapsed: "Time elapsed",
+	consumed: "Quota used  ",
+	ahead: "Ahead of pace",
+	onPace: "Within pace",
+	updated: "Refreshed",
+	unchanged: "Refreshed, gateway readings unchanged",
+	refreshFailed: "Refresh failed",
 	unknown: "unknown",
 	lastRoute: " ·last-route",
 	free: " ·free",
@@ -179,6 +205,29 @@ export function pickStrings(
 ): Strings {
 	const raw = env.LC_ALL || env.LC_MESSAGES || env.LANG || intlLocale || "en";
 	return /^zh/i.test(raw) ? zh : en;
+}
+
+const gatewayLabels = new Map<string, string>([
+	["subscription", "订阅"], ["balance", "余额"], ["plan", "套餐"], ["key", "密钥"],
+	["wallet", "钱包"], ["credits", "点数"], ["requests", "请求"], ["usage", "用量"],
+	["premium requests", "高级请求"], ["chat requests", "聊天请求"], ["completions", "补全"],
+	["today", "今日"], ["yesterday", "昨日"], ["this week", "本周"], ["this month", "本月"],
+	["daily", "每日"], ["weekly", "每周"], ["monthly", "每月"], ["month", "月"],
+	["total", "合计"], ["remaining", "剩余"], ["used", "已用"], ["spent", "已消耗"],
+	["granted", zh.granted], ["topped up", zh.topped], ["unknown", zh.unknown],
+]);
+
+/** Translate whole gateway labels only. Keep raw names for history and routing. */
+export function gatewayLabel(text: string, s: Strings): string {
+	const key = text.trim().toLowerCase();
+	if (key === "unlimited" || key === "∞" || key === zh.unlimited) return s.unlimited;
+	if (s.locale !== zh.locale) return text;
+	const duration = /^(\d+)\s+(hour|day|week|month)s?$/u.exec(key);
+	if (duration) {
+		const units = new Map([["hour", "小时"], ["day", "天"], ["week", "周"], ["month", "个月"]]);
+		return `${duration[1]} ${units.get(duration[2])}`;
+	}
+	return gatewayLabels.get(key) ?? text;
 }
 
 export const S: Strings = pickStrings();

@@ -20,6 +20,9 @@ export interface MagpieWindow {
 	text?: boolean;
 	unlimited?: boolean;
 	group?: boolean;
+	alertAt?: number;
+	startsAt?: string;
+	period?: number;
 	aside?: boolean;
 	lane?: string;
 	extra?: boolean;
@@ -52,6 +55,9 @@ export interface MagpieCard {
 	balanceRunsOut?: string;
 	trendCurrency?: string;
 	perDay?: number;
+	balancePoints?: number[];
+	parts?: { label?: string; text: string }[];
+	sharedBalance?: string;
 	previousLimit?: string;
 	readAt?: string;
 	asOf?: string;
@@ -81,6 +87,7 @@ const WINDOW_KINDS = {
 	notReadSince: "str", resetsAt: "str", runsOutAt: "str", lane: "str",
 	text: "bool", unlimited: "bool", group: "bool", aside: "bool", extra: "bool", free: "bool",
 	balance: "num", amount: "num", limit: "num", spent: "num", runsOut: "num",
+	alertAt: "num", startsAt: "str", period: "num",
 	used: "num", remaining: "num", rolls: "bool",
 } as const satisfies Partial<Record<keyof MagpieWindow, "str" | "bool" | "num">>;
 const DECODERS = { str, bool, num } as const;
@@ -112,12 +119,25 @@ function decodeEstimates(w: MagpieWindow, { holds, spend }: Record<string, unkno
 	if (isRec(spend)) w.apiValue = num(spend.cost) ?? w.apiValue;
 }
 
+function balanceParts(value: unknown) {
+	if (!Array.isArray(value)) return [];
+	return value.filter(isRec).flatMap(part => {
+		const text = str(part.text);
+		return text && !part.error ? [{ label: str(part.label), text }] : [];
+	});
+}
+
 function parseCard(value: unknown): MagpieCard | undefined {
 	if (!isRec(value)) return;
 	const provider = str(value.provider);
 	if (!provider) return; // no identity → cannot be matched to a model, skip
 	const card: MagpieCard = { provider };
+	const split = balanceParts(value.balanceSplit);
+	card.parts = split.length ? split : balanceParts(value.balanceParts);
+	card.sharedBalance = str(value.sharedBalance);
 	if (isRec(value.balanceTrend)) {
+		const points = value.balanceTrend.points;
+		if (Array.isArray(points)) card.balancePoints = points.filter(isRec).map(p => num(p.amount)).filter(n => n !== undefined).slice(-12);
 		card.perDay = num(value.balanceTrend.perDay);
 		card.balanceRunsOut = str(value.balanceTrend.runsOut);
 		card.trendCurrency = str(value.balanceTrend.currency);

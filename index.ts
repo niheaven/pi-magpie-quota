@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { lastActivity, readCards, type CardsSnapshot, type MagpieCard } from "./lib/cards.ts";
 import { cardDetailLines, cardName, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, timestamp, visibleCards } from "./lib/format.ts";
 import { readRoute, routeLines, type RouteScope } from "./lib/route.ts";
+import { restoreHistory } from "./lib/restore.ts";
 import { S } from "./lib/i18n.ts";
 
 const PROVIDER = "magpie";
@@ -77,6 +78,7 @@ async function browse(ctx: ExtensionContext, snapshot: CardsSnapshot, state: Sel
 async function showCard(ctx: ExtensionContext, card: MagpieCard, cards: MagpieCard[], state: Selection) {
 	const { scope } = state;
 	if (!scope) return S.close;
+	warmHistory(state, scope, card, cards);
 	const peers = cards.filter(c => c.provider === card.provider);
 	const now = Date.now();
 	const lines = cardDetailLines(card, now, S, (tone, text) => ctx.ui.theme.fg(tone, text));
@@ -107,6 +109,7 @@ interface Selection {
 	pendingHeader?: string;
 	pendingRoute?: ReturnType<typeof readRoute>;
 	recover?: boolean;
+	history?: Set<string>;
 	repaint?: () => void;
 	revision: number;
 }
@@ -114,6 +117,7 @@ interface Selection {
 function bindScope(state: Selection, next: RouteScope) {
 	const old = state.scope;
 	if (!old || old.session !== next.session || old.asked !== next.asked || old.root !== next.root || old.key !== next.key) {
+		state.history = new Set();
 		state.scope = next;
 		state.pendingRoute = undefined;
 		state.lastRouted = undefined;
@@ -189,7 +193,29 @@ async function refresh(ctx: ExtensionContext, state: Selection, force = false) {
 	const count = card && cards.filter(c => c.provider === card.provider && !c.error && !c.held && !c.needsAccessKey).length;
 	state.repaint = () => ctx.ui.setStatus(STATUS_KEY, card ? label(ctx, card, routed, count || 1) : snapshot.error ?? fallbackLabel(state));
 	state.repaint();
+	if (card) warmHistory(state, scope, card, cards);
 	return { ...snapshot, cards };
+}
+
+function warmHistory(state: Selection, scope: RouteScope, card: MagpieCard, cards: MagpieCard[]) {
+	if (!card.windows?.some(w => w.name && !w.rolls && w.samples?.length === 1)) return;
+	const id = JSON.stringify([card.provider, card.user]);
+	if (state.history?.has(id)) return;
+	state.history?.add(id);
+	void restoreHistory(card, cards, scope);
+}
+
+function refreshFeedback(ctx: ExtensionContext, snapshot: CardsSnapshot, previous: MagpieCard[]) {
+	if (snapshot.error) return ctx.ui.notify(`${S.refreshFailed} · ${snapshot.error}`, "error");
+	const stamp = (cards: MagpieCard[]) => JSON.stringify(cards, (key, value) => key === "samples" || key === "previousLimit" ? undefined : value);
+	const unchanged = stamp(previous) === stamp(snapshot.cards ?? []);
+	ctx.ui.notify(unchanged ? S.unchanged : S.updated, "info");
+}
+
+function showCurrent(ctx: ExtensionContext, snapshot: CardsSnapshot, state: Selection) {
+	const { ordered, card } = menuRows(ctx, snapshot.cards ?? [], state.lastRouted);
+	if (card) return showCard(ctx, card, ordered, state);
+	ctx.ui.notify(snapshot.error ?? fallbackLabel(state), "info");
 }
 
 async function openCards(ctx: ExtensionContext, state: Selection, args: string) {
@@ -200,21 +226,14 @@ async function openCards(ctx: ExtensionContext, state: Selection, args: string) 
 	}
 	const { signal } = state.controller;
 	const direct = args.trim() === "current";
-	let force = !direct;
+	let previous: MagpieCard[] | undefined;
 	while (!signal.aborted) {
-		const snapshot = await refresh(ctx, state, force);
+		const snapshot = await refresh(ctx, state, !direct || previous !== undefined);
 		if (!snapshot || signal.aborted) return;
-		force = true;
-		if (!direct) {
-			if (await browse(ctx, snapshot, state) !== S.refresh) return;
-			continue;
-		}
-		const { ordered, card } = menuRows(ctx, snapshot.cards, state.lastRouted);
-		if (!card) {
-			ctx.ui.notify(snapshot.error ?? fallbackLabel(state), "info");
-			return;
-		}
-		if (await showCard(ctx, card, ordered, state) !== S.refresh) return;
+		if (previous) refreshFeedback(ctx, snapshot, previous);
+		previous = snapshot.cards;
+		const choice = await (direct ? showCurrent(ctx, snapshot, state) : browse(ctx, snapshot, state));
+		if (choice !== S.refresh) return;
 	}
 }
 

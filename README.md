@@ -32,6 +32,9 @@ To try a local checkout without installing it, run `pi -e ./index.ts` from the r
 - **Terminal width** — At 90 columns or more the bar has eight cells. At 60–89 it has five. Below 60 the bar disappears and the countdown takes priority over the period. Long products retain both ends. `×2` means two eligible cards share a provider. The displayed reading belongs to one candidate. The exact account is unconfirmed.
 - **Gateway estimates** — When available, `holds.tokens` estimates full window capacity and `holds.routed.tokens` counts traffic through Magpie. `spend.cost` or priced `holds.cost` gives the entire window's equivalent value at API prices. Restricted keys may omit these figures. Wallets can show `balanceTrend.perDay`.
 - **Recent changes** — Details show changes in percentage points and limiting window switches. The local projection needs three falling readings spanning at least five minutes in the same fixed reset cycle. It compares linear depletion with the reset time. Rolling windows skip projections. Samples stay in memory and stale readings hide estimates.
+- **Balance details** — When available, the card separates granted and topped-up credit, marks shared funds and shows a balance sparkline with the gateway's expected time left.
+- **Groups** — A card with only independent groups summarizes the lowest remaining share and shows the readable group count. A positive `alertAt` refers to the percentage used. Without an explicit threshold, independent groups have no local alert.
+- **History and pace** — For selected or opened cards with a fresh named window, the extension can load one day from `GET /v1/magpie/quotas/history` in the background. Up to 12 readings from the same cycle supply a sparkline and average percentage points per hour and day. Rates require five minutes without a refill. Fixed windows compare elapsed time with usage whenever the start or duration is known. Reopen details to see late results. Manual refresh reports updated, unchanged or failed requests.
 - **Route reuse** — Switching back within 60 seconds can reuse a successful route for the same gateway, credential, session and requested model. A new response header wins. A missing header triggers a fresh lookup at settlement.
 - **Reset countdown** — The footer and `/magpie` details round times under an hour up to the next whole minute. Longer times use hours or, from 24 hours onward, days. Both round to one decimal place and omit trailing zeros (`1.5h`, `6.5d`, `7d`).
 - **Refresh** — Session start, model changes, new routes and completed user turns reuse results for 60 seconds. If a request fails, previous readings for the same gateway and key appear as stale. Use `/magpie` to retry immediately.
@@ -50,6 +53,7 @@ To try a local checkout without installing it, run `pi -e ./index.ts` from the r
 index.ts          extension entry: events, footer painting, /magpie browser
 lib/cards.ts      cards endpoint read (5s timeout, 60s TTL, dedup, keep-last-on-error) + tolerant decoder
 lib/format.ts     pure projection: model matching, bottleneck reading, progress bar, labels, detail lines
+lib/restore.ts    optional gateway history for the current reset cycle
 lib/history.ts    in-memory quota samples and limiting window changes
 lib/route.ts      session recovery and redacted route details
 lib/i18n.ts       zh/en string tables and locale selection

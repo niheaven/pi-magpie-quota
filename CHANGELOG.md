@@ -3,6 +3,17 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-24
+
+### Added
+
+- Restore up to 12 readings from the current reset cycle using the last day of gateway history. Details show a trend, hourly and daily usage rates and elapsed time against quota used.
+- Show wallet trends, independent quota group thresholds and the outcome of manual refreshes.
+
+### Fixed
+
+- Honor unlimited windows even when the gateway also supplies display text. Show exact metered amounts below each window and localize standard gateway labels.
+
 ## [0.3.1] - 2026-12-24
 
 ### Added

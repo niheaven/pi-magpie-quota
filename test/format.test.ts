@@ -69,8 +69,54 @@ test("matchCard: prefix ownership, longest prefix wins", () => {
 	assert.equal(matchCard(cards, "chan-a/sub-x")?.provider, "chan-a"); // only full `provider/` prefix segments match
 });
 
+test("unlimited overrides arbitrary display text in both languages", () => {
+	for (const display of ["Unlimited", " UNLIMITED ", "∞", "无限额"]) {
+		const card = { provider: "demo", kind: "subscription", windows: [
+			{ name: "Chat requests", aside: true, unlimited: true, display, balanceText: "unlimited" },
+			{ name: "Completions", unlimited: true, display: "Custom note" },
+			{ name: "Premium requests", remaining: 70, display: "3 / 10" },
+		] };
+		for (const s of [zh, en]) {
+			const text = cardDetailLines(card, NOW, s).join("\n");
+			assert.equal(text.match(/无限额|unlimited|∞/giu)?.length, 2);
+			assert.ok(!text.includes("Custom note"));
+			assert.ok(text.includes("3 / 10"));
+			if (s === zh) assert.match(text, /类型：订阅.*聊天请求.*补全.*高级请求/s);
+		}
+	}
+});
+
+test("gateway labels are localized at render time without rewriting custom names or amounts", () => {
+	const card = { provider: "demo", kind: "balance", plan: "Custom Plan", windows: [
+		{ name: "Balance", balanceText: "5 USD" }, { name: "Today", text: true, display: "$1" },
+		{ name: "This month", text: true, display: "$2" }, { name: "My balance", text: true, display: "Custom" },
+	] };
+	const text = cardDetailLines(card, NOW, zh).join("\n");
+	assert.match(text, /类型：余额.*Custom Plan.*余额： +5 USD.*今日： +\$1.*本月： +\$2.*My balance： +Custom/s);
+	assert.match(cardDetailLines(card, NOW, en).join(" "), /kind: balance.*Balance: +5 USD.*Today:.*This month:/);
+	assert.equal(card.windows[0].name, "Balance");
+});
+
+test("metered windows put exact amounts below the reset row before estimates", () => {
+	const card = { provider: "demo", windows: [
+		{ name: "5h", used: 40, amount: 4, limit: 10, unit: "credits", resetsAt: new Date(NOW + 3600000).toISOString() },
+		{ name: "7d", used: 0, amount: 0, limit: 50 },
+	] };
+	for (const s of [zh, en]) {
+		const lines = cardDetailLines(card, NOW, s);
+		const first = lines.findIndex(line => line.startsWith("▸ 5h"));
+		assert.match(lines[first], /60%.*\(.+\)$/);
+		assert.equal(lines[first + 1], `  ${s.amount(4, 10, "credits")}`);
+		assert.equal(lines[lines.findIndex(line => line.includes("7d")) + 1], `  ${s.amount(0, 50, "")}`);
+		const stale = cardDetailLines({ ...card, error: "offline" }, NOW, s, (tone, text) => `${tone}${text}`);
+		assert.ok(stale.includes(`muted  ${s.amount(4, 10, "credits")}`));
+	}
+});
+
 test("windowRemaining: unlimited/wallet/out-of-range/remaining precedence", () => {
 	assert.equal(windowRemaining({ unlimited: true }), Infinity);
+	assert.equal(windowRemaining({ unlimited: true, text: true }), Infinity);
+	assert.equal(windowRemaining({ display: "Unlimited" }), undefined);
 	assert.equal(windowRemaining({ balance: 5 }), undefined); // wallet without a limit: used is not a percentage
 	assert.equal(windowRemaining({ used: 120 }), undefined);
 	assert.equal(windowRemaining({ used: -3 }), undefined);
@@ -92,7 +138,12 @@ test("a standalone quota group is visible without becoming an account limit", ()
 	for (const other of [{ used: 20 }, { used: 0, notReadSince: "reset" }]) {
 		assert.equal(cardReading({ ...card, windows: [group, other] }, NOW).percent, windowRemaining(other));
 	}
-	for (const windows of [[group, group], [{ ...group, group: false }], [{ ...group, lane: "special" }]]) {
+	const multi = { ...card, windows: [group, { ...group, name: "Daily", used: 95, alertAt: 95 }] };
+	assert.match(footerLabel(multi, NOW, en), /Daily ×2 .*5% left.*⚠/);
+	assert.match(compactLabel(multi, cardReading(multi, NOW), zh), /额度组 ×2 .*5%/);
+	assert.match(cardDetailLines(multi, NOW, en).join(" "), /Group usage reached 95%/);
+	assert.equal(cardReading({ ...multi, asOf: "old" }, NOW).alert, false);
+	for (const windows of [[{ ...group, group: false }], [{ ...group, lane: "special" }]]) {
 		assert.equal(cardReading({ ...card, windows }, NOW).percent, undefined);
 	}
 });
