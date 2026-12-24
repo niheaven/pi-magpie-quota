@@ -47,6 +47,17 @@ test('concurrent reads isolate credentials and late results cannot replace the c
 	assert.equal((await readCards('https://two.invalid', 'b')).cards, undefined);
 });
 
+test('balance details keep the balance and daily spend without a missing-window warning', () => {
+	for (const windows of [undefined, []]) {
+		const card = { provider: 'demo', kind: 'balance', balance: '$5', perDay: 1, windows };
+		const lines = cardDetailLines(card, 0, en);
+		assert.ok(lines.includes(en.balance + '$5'));
+		assert.ok(lines.includes(en.perDay + ' 1'));
+		assert.ok(!lines.includes(en.noWindows));
+	}
+	assert.ok(cardDetailLines({ provider: 'demo' }, 0, en).includes(en.noWindows));
+});
+
 test('the browser hides empty duplicates but keeps every reading and one diagnostic per empty provider', async t => {
 	const data = [
 		{ provider: 'demo', name: 'Empty', windows: [], error: 'no data' },
@@ -66,7 +77,7 @@ test('the browser hides empty duplicates but keeps every reading and one diagnos
 		ui: { theme: { fg: (_, text) => text }, setStatus(_, value) { footer = value; },
 			async select(_, options) { rows = options.slice(0, -2); return S.close; } },
 	});
-	assert.match(footer, /Plan ░░░░░░░░ 0%/);
+	assert.match(footer, /Plan ×3 ░░░░░░░░ 0%/);
 	assert.equal(rows.length, 4);
 	for (const [i, name] of ['Plan', 'Wallet', 'Credit', 'other'].entries()) assert.ok(rows[i].includes(name));
 });
@@ -83,6 +94,10 @@ test('account comparison fetches activity only on selection and skips ambiguous 
 		modelRegistry: { getProviderAuth: async () => ({ auth: { apiKey: 'test' } }) },
 		ui: { theme: { fg: (_, text) => text }, setStatus() {}, async select(title, rows) {
 			if (title === S.cardListTitle) { assert.equal(fetch.mock.callCount(), 1); return rows[1]; }
+			if (rows.includes(S.lookupActivity)) {
+				assert.equal(fetch.mock.callCount(), 1);
+				return S.lookupActivity;
+			}
 			detail = rows.join(' '); return S.close;
 		} },
 	});
@@ -91,6 +106,38 @@ test('account comparison fetches activity only on selection and skips ambiguous 
 	const scope = { root: 'https://accounts.invalid', key: 'test', signal: new AbortController().signal };
 	assert.equal(await lastActivity(data[1], [data[1], data[1]], scope), undefined);
 	assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('terminal resize repaints cached data without fetching and detaches on shutdown', async t => {
+	const events = {};
+	let footer;
+	const out = process.stdout;
+	const original = Object.getOwnPropertyDescriptors(out);
+	t.after(() => {
+		events.session_shutdown();
+		for (const key of ['isTTY', 'columns']) {
+			if (original[key]) Object.defineProperty(out, key, original[key]);
+			else Reflect.deleteProperty(out, key);
+		}
+	});
+	Object.defineProperty(out, 'isTTY', { value: true, configurable: true });
+	Object.defineProperty(out, 'columns', { value: 100, configurable: true });
+	const before = out.listenerCount('resize');
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ provider: 'demo', windows: [{ remaining: 50 }] }] }));
+	register({ on(name, fn) { events[name] = fn; }, registerCommand() {} });
+	events.session_start({}, {
+		hasUI: true, model: { provider: 'magpie', id: 'demo/item', baseUrl: 'https://resize.invalid' },
+		modelRegistry: { getProviderAuth: async () => ({ auth: { apiKey: 'test' } }) },
+		ui: { theme: { fg: (_, text) => text }, setStatus(_, value) { footer = value; } },
+	});
+	await tick();
+	assert.match(footer, /████░░░░/);
+	Object.defineProperty(out, 'columns', { value: 45 });
+	out.emit('resize');
+	assert.equal(footer, '● demo 50%');
+	assert.equal(fetch.mock.callCount(), 1);
+	events.session_shutdown();
+	assert.equal(out.listenerCount('resize'), before);
 });
 
 test('routing, menu selection and model changes agree even with delayed responses', async t => {

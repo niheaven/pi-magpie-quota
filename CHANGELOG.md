@@ -3,6 +3,18 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-24
+
+### Added
+
+- `/magpie current` opens the selected card directly. Look up missing account activity on demand.
+- Show gateway capacity estimates, routed tokens, equivalent API cost and daily spend when available.
+- Track changes in remaining quota and the limiting window. Three falling readings over at least five minutes can estimate whether a fixed window will run out before reset.
+
+### Changed
+
+- The footer adapts to terminal width. Window details align reset countdowns and local reset times.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

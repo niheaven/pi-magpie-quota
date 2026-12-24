@@ -10,6 +10,7 @@
  */
 
 import { S } from "./i18n.ts";
+import { trackReadings } from "./history.ts";
 
 export interface MagpieWindow {
 	name?: string;
@@ -18,6 +19,7 @@ export interface MagpieWindow {
 	display?: string;
 	text?: boolean;
 	unlimited?: boolean;
+	group?: boolean;
 	aside?: boolean;
 	lane?: string;
 	extra?: boolean;
@@ -32,6 +34,11 @@ export interface MagpieWindow {
 	runsOut?: number;
 	notReadSince?: string;
 	runsOutAt?: string;
+	rolls?: boolean;
+	capacity?: number;
+	routedTokens?: number;
+	apiValue?: number;
+	samples?: { at: number; left: number }[];
 }
 
 export interface MagpieCard {
@@ -44,6 +51,8 @@ export interface MagpieCard {
 	lastServedAt?: string;
 	balanceRunsOut?: string;
 	trendCurrency?: string;
+	perDay?: number;
+	previousLimit?: string;
 	readAt?: string;
 	asOf?: string;
 	error?: string;
@@ -70,10 +79,10 @@ const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : 
 const WINDOW_KINDS = {
 	name: "str", display: "str", balanceText: "str", unit: "str",
 	notReadSince: "str", resetsAt: "str", runsOutAt: "str", lane: "str",
-	text: "bool", unlimited: "bool", aside: "bool", extra: "bool", free: "bool",
+	text: "bool", unlimited: "bool", group: "bool", aside: "bool", extra: "bool", free: "bool",
 	balance: "num", amount: "num", limit: "num", spent: "num", runsOut: "num",
-	used: "num", remaining: "num",
-} as const satisfies Record<keyof MagpieWindow, "str" | "bool" | "num">;
+	used: "num", remaining: "num", rolls: "bool",
+} as const satisfies Partial<Record<keyof MagpieWindow, "str" | "bool" | "num">>;
 const DECODERS = { str, bool, num } as const;
 // Flags that change how a numeric reading must be interpreted: when wrongly typed,
 // used=0 would silently read as 100% remaining, so used/remaining degrade together.
@@ -89,7 +98,18 @@ function parseWindow(value: unknown): MagpieWindow {
 		if (readingsUnknown && (key === "used" || key === "remaining")) continue;
 		(w as Record<string, unknown>)[key] = decoded;
 	}
+	decodeEstimates(w, value);
 	return w;
+}
+
+function decodeEstimates(w: MagpieWindow, { holds, spend }: Record<string, unknown>) {
+	// Carried or frozen estimates do not describe this reading.
+	if (isRec(holds) && !holds.prevAt && !holds.asOf) {
+		w.capacity = num(holds.tokens);
+		if (isRec(holds.routed)) w.routedTokens = num(holds.routed.tokens);
+		if (holds.priced === true) w.apiValue = num(holds.cost);
+	}
+	if (isRec(spend)) w.apiValue = num(spend.cost) ?? w.apiValue;
 }
 
 function parseCard(value: unknown): MagpieCard | undefined {
@@ -98,6 +118,7 @@ function parseCard(value: unknown): MagpieCard | undefined {
 	if (!provider) return; // no identity → cannot be matched to a model, skip
 	const card: MagpieCard = { provider };
 	if (isRec(value.balanceTrend)) {
+		card.perDay = num(value.balanceTrend.perDay);
 		card.balanceRunsOut = str(value.balanceTrend.runsOut);
 		card.trendCurrency = str(value.balanceTrend.currency);
 	}
@@ -184,6 +205,7 @@ export async function readCards(root: string, key: string, force = false): Promi
 			});
 			if (!res.ok) throw new MagpieDataError(S.httpFailed(res.status));
 			next = { cards: parseCards(await res.json()), at: Date.now() };
+			trackReadings(next.cards ?? [], previous?.cards ?? [], next.at);
 		} catch (error) {
 			const message = error instanceof MagpieDataError
 				? error.message

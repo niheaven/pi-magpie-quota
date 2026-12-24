@@ -1,6 +1,6 @@
 {
 	"name": "pi-magpie-quota",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"description": "Pi extension: show the matching Magpie gateway card quota/balance in the footer when a magpie model is selected.",
 	"type": "module",
 	"license": "MIT",

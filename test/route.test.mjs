@@ -23,7 +23,7 @@ function host(t, lookup) {
 		queries.push({ pathname, params: Object.fromEntries(searchParams), auth: options.headers.Authorization, signal: options.signal });
 		return lookup(searchParams);
 	});
-	return { ctx, queries, footer: () => footer, open: () => command.handler('', ctx), emit: (name, event = {}) => events[name](event, ctx) };
+	return { ctx, queries, footer: () => footer, open: (args = '') => command.handler(args, ctx), emit: (name, event = {}) => events[name](event, ctx) };
 }
 const reply = (route, session = 'demo & session') => Response.json({ session, route });
 
@@ -144,6 +144,39 @@ test('session denial expires, is isolated by credentials and never caches a miss
 	await readRoute(scope);
 	await readRoute({ ...scope, key: 'second' });
 	assert.equal(fetch.mock.callCount(), 4);
+});
+
+test('current skips the list and route recovery respects TTL, headers and missing responses', async t => {
+	let now = Date.now();
+	t.mock.method(Date, 'now', () => now);
+	const h = host(t, () => reply(route));
+	h.emit('session_start'); await tick();
+	async function switchBack() {
+		h.ctx.model.id = 'beta/item'; h.emit('model_select'); await tick();
+		h.ctx.model.id = route.asked; h.emit('model_select'); await tick();
+	}
+	await switchBack();
+	assert.equal(h.queries.length, 1);
+	assert.match(h.footer(), /alpha/);
+	h.emit('before_provider_request');
+	h.emit('after_provider_response', { status: 200, headers: { 'x-magpie-model': 'beta/item' } });
+	await tick(); await switchBack();
+	assert.match(h.footer(), /beta/);
+	let dialogs = 0;
+	h.ctx.ui.select = async title => {
+		assert.equal(title, S.cardTitle('beta'));
+		dialogs++;
+		return S.close;
+	};
+	await h.open('current');
+	assert.equal(dialogs, 1);
+	h.emit('before_provider_request');
+	h.emit('after_provider_response', { status: 200, headers: {} });
+	h.emit('agent_settled'); await tick();
+	assert.equal(h.queries.length, 2);
+	now += 60000;
+	await switchBack();
+	assert.equal(h.queries.length, 3);
 });
 
 test('model changes abort history and denied lookups degrade silently', async t => {

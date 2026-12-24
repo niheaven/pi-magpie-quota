@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { lastActivity, readCards, type CardsSnapshot, type MagpieCard } from "./lib/cards.ts";
-import { cardDetailLines, cardName, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, visibleCards } from "./lib/format.ts";
+import { cardDetailLines, cardName, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, timestamp, visibleCards } from "./lib/format.ts";
 import { readRoute, routeLines, type RouteScope } from "./lib/route.ts";
 import { S } from "./lib/i18n.ts";
 
@@ -21,14 +21,15 @@ async function resolveAuth(ctx: ExtensionContext) {
 	}
 }
 
-function label(ctx: ExtensionContext, card: MagpieCard, routed: boolean, compact = false): string {
+function label(ctx: ExtensionContext, card: MagpieCard, routed: boolean, count = 0): string {
+	const compact = count > 0;
 	const now = Date.now();
 	const reading = cardReading(card, now);
 	const { percent, alert, stale } = reading;
 	const theme = ctx.ui.theme;
 	const tone = stale ? "muted" : tierTone(percent);
 	const dot = theme.fg(tone, "● ");
-	const text = theme.fg(alert ? "error" : "accent", compact ? compactLabel(card, reading) : footerLabel(card, now));
+	const text = theme.fg(alert ? "error" : "accent", compact ? compactLabel(card, reading, S, process.stdout.columns, count) : footerLabel(card, now));
 	const routeTag = compact ? " ↪" : S.lastRoute;
 	const tags = (isFreePlan(card) ? S.free : "") + (routed ? routeTag : "");
 	return dot + text + (tags ? theme.fg("muted", tags) : "");
@@ -51,7 +52,7 @@ function menuRows(ctx: ExtensionContext, cards: MagpieCard[], lastRouted?: strin
 	const { card, routed } = current(cards, ctx.model?.id ?? "", lastRouted);
 	const ordered = card ? [card, ...cards.filter(c => c !== card)] : cards;
 	const rows = ordered.map((c, i) => `${c === card ? "▸" : " "} ${i + 1}. ${label(ctx, c, c === card && routed)}`);
-	return { rows, ordered };
+	return { rows, ordered, card };
 }
 
 async function browse(ctx: ExtensionContext, snapshot: CardsSnapshot, state: Selection) {
@@ -77,21 +78,28 @@ async function showCard(ctx: ExtensionContext, card: MagpieCard, cards: MagpieCa
 	const { scope } = state;
 	if (!scope) return S.close;
 	const peers = cards.filter(c => c.provider === card.provider);
-	const lastServedAt = await lastActivity(card, peers, scope);
-	if (scope.signal.aborted || scope !== state.scope) return S.close;
 	const now = Date.now();
-	const lines = cardDetailLines({ ...card, lastServedAt }, now);
+	const lines = cardDetailLines(card, now, S, (tone, text) => ctx.ui.theme.fg(tone, text));
 	if (peers.length > 1) {
 		lines.push(`${S.peers} (${peers.length})`);
 		for (const peer of peers) {
 			const number = cards.indexOf(peer) + 1;
-			lines.push(`${peer === card ? "▸" : " "} ${number}. ${footerLabel(peer, now)}`);
+			lines.push(`${peer === card ? "▸" : " "} ${number}. ${label(ctx, peer, false)}`);
 		}
 	}
-	return ctx.ui.select(S.cardTitle(cardName(card)), [...lines, S.refresh, S.close], { signal: scope.signal });
+	const title = S.cardTitle(cardName(card));
+	const select = () => ctx.ui.select(title, [...lines, S.refresh, S.close], { signal: scope.signal });
+	if (!card.lastServedAt && card.kind !== "balance" && card.windows?.length) lines.push(S.lookupActivity);
+	const choice = await select();
+	if (choice !== S.lookupActivity || scope.signal.aborted || scope !== state.scope) return choice;
+	const time = await lastActivity(card, peers, scope);
+	if (scope.signal.aborted || scope !== state.scope) return S.close;
+	lines[lines.length - 1] = S.activity + (time ? timestamp(time, Date.now(), S) : S.unknown);
+	return select();
 }
 
 interface Selection {
+	cached?: { root: string; key: string; session: string; routes: Map<string, { model: string; until: number }> };
 	controller: AbortController;
 	scope?: RouteScope;
 	lastRouted?: string;
@@ -99,6 +107,7 @@ interface Selection {
 	pendingHeader?: string;
 	pendingRoute?: ReturnType<typeof readRoute>;
 	recover?: boolean;
+	repaint?: () => void;
 	revision: number;
 }
 
@@ -110,14 +119,28 @@ function bindScope(state: Selection, next: RouteScope) {
 		state.lastRouted = undefined;
 		state.waiting = false;
 		state.recover = true;
+		const cache = state.cached;
+		if (!cache || cache.root !== next.root || cache.key !== next.key || cache.session !== next.session) {
+			state.cached = { root: next.root, key: next.key, session: next.session, routes: new Map() };
+		}
+		const saved = state.cached?.routes.get(next.asked);
+		if (saved && saved.until > Date.now()) {
+			state.lastRouted = saved.model;
+			state.recover = false;
+		}
 	}
 	if (state.pendingHeader) {
-		state.lastRouted = state.pendingHeader;
+		rememberRoute(state, next, state.pendingHeader);
 		state.pendingRoute = undefined;
 		state.pendingHeader = undefined;
 		state.waiting = false;
 		state.recover = false;
 	}
+}
+
+function rememberRoute(state: Selection, { session, asked }: RouteScope, model: string) {
+	state.lastRouted = model;
+	if (session) state.cached?.routes.set(asked, { model, until: Date.now() + 60_000 });
 }
 
 async function recoverRoute(state: Selection, scope: RouteScope, cards: MagpieCard[]) {
@@ -128,7 +151,7 @@ async function recoverRoute(state: Selection, scope: RouteScope, cards: MagpieCa
 	const route = await pending;
 	if (scope.signal.aborted || pending !== state.pendingRoute) return;
 	state.pendingRoute = undefined;
-	if (route) state.lastRouted = route.model;
+	if (route) rememberRoute(state, scope, route.model);
 	state.waiting = route === null && !state.lastRouted;
 }
 
@@ -148,6 +171,8 @@ async function refresh(ctx: ExtensionContext, state: Selection, force = false) {
 	if (obsolete()) return;
 	if (!auth) {
 		state.scope = undefined;
+		state.repaint = undefined;
+		state.cached = undefined;
 		state.pendingHeader = undefined;
 		ctx.ui.setStatus(STATUS_KEY, S.credsMissing);
 		if (force) ctx.ui.notify(S.loginFirst, "error");
@@ -161,8 +186,36 @@ async function refresh(ctx: ExtensionContext, state: Selection, force = false) {
 	if (snapshot.cards) await recoverRoute(state, scope, cards);
 	if (obsolete()) return;
 	const { card, routed } = current(cards, asked, state.lastRouted);
-	ctx.ui.setStatus(STATUS_KEY, card ? label(ctx, card, routed, true) : snapshot.error ?? fallbackLabel(state));
+	const count = card && cards.filter(c => c.provider === card.provider && !c.error && !c.held && !c.needsAccessKey).length;
+	state.repaint = () => ctx.ui.setStatus(STATUS_KEY, card ? label(ctx, card, routed, count || 1) : snapshot.error ?? fallbackLabel(state));
+	state.repaint();
 	return { ...snapshot, cards };
+}
+
+async function openCards(ctx: ExtensionContext, state: Selection, args: string) {
+	if (!ctx.hasUI) return;
+	if (ctx.model?.provider !== PROVIDER) {
+		ctx.ui.notify(S.notMagpie, "error");
+		return;
+	}
+	const { signal } = state.controller;
+	const direct = args.trim() === "current";
+	let force = !direct;
+	while (!signal.aborted) {
+		const snapshot = await refresh(ctx, state, force);
+		if (!snapshot || signal.aborted) return;
+		force = true;
+		if (!direct) {
+			if (await browse(ctx, snapshot, state) !== S.refresh) return;
+			continue;
+		}
+		const { ordered, card } = menuRows(ctx, snapshot.cards, state.lastRouted);
+		if (!card) {
+			ctx.ui.notify(snapshot.error ?? fallbackLabel(state), "info");
+			return;
+		}
+		if (await showCard(ctx, card, ordered, state) !== S.refresh) return;
+	}
 }
 
 export default function register(pi: ExtensionAPI): void {
@@ -175,7 +228,11 @@ export default function register(pi: ExtensionAPI): void {
 		void refresh(ctx, state).catch(() => { /* Pi can invalidate the context during reload. */ });
 	}
 
+	const resize = () => state.repaint?.();
+
 	function reset() {
+		process.stdout.off("resize", resize);
+		state.repaint = undefined;
 		state.controller.abort();
 		state.scope = undefined;
 		missingHeader = false;
@@ -183,22 +240,26 @@ export default function register(pi: ExtensionAPI): void {
 		userRun = false;
 	}
 
-	function selectModel(ctx: ExtensionContext) {
+	function selectModel(ctx: ExtensionContext, cached?: Selection["cached"]) {
 		reset();
-		state = { controller: new AbortController(), revision: 0 };
+		state = { controller: new AbortController(), revision: 0, cached };
 		if (!ctx.hasUI) return;
+		if (process.stdout.isTTY && ctx.model?.provider === PROVIDER) process.stdout.on("resize", resize);
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 		update(ctx);
 	}
 
 	pi.on("session_start", (_, ctx) => selectModel(ctx));
-	pi.on("model_select", (_, ctx) => selectModel(ctx));
+	pi.on("model_select", (_, ctx) => selectModel(ctx, state.cached));
 	pi.on("session_shutdown", reset);
 	pi.on("before_agent_start", event => { userRun = event.messageType === "user"; });
 	pi.on("agent_settled", (event, ctx) => {
 		request = undefined;
 		if (!event.aborted && (userRun || missingHeader)) {
-			if (missingHeader) state.recover = true;
+			if (missingHeader) {
+				if (state.scope) state.cached?.routes.delete(state.scope.asked);
+				state.recover = true;
+			}
 			update(ctx);
 		}
 		missingHeader = false;
@@ -220,18 +281,6 @@ export default function register(pi: ExtensionAPI): void {
 
 	pi.registerCommand("magpie", {
 		description: S.commandDescription,
-		async handler(_args, ctx) {
-			if (!ctx.hasUI) return;
-			if (ctx.model?.provider !== PROVIDER) {
-				ctx.ui.notify(S.notMagpie, "error");
-				return;
-			}
-			const { signal } = state.controller;
-			while (!signal.aborted) {
-				const snapshot = await refresh(ctx, state, true);
-				if (!snapshot || signal.aborted) return;
-				if (await browse(ctx, snapshot, state) !== S.refresh) return;
-			}
-		},
+		handler: (args, ctx) => openCards(ctx, state, args),
 	});
 }

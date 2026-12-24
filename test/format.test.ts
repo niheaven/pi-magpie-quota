@@ -2,9 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MagpieDataError, parseCards } from "../lib/cards.ts";
 import { bar, cardDetailLines, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, windowRemaining } from "../lib/format.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { en, pickStrings, zh } from "../lib/i18n.ts";
 
 const NOW = Date.parse("2026-12-23T04:00:00Z");
+
+test("narrow footers preserve the product suffix, card count and countdown", () => {
+	const card = { provider: "demo", name: "Very Long Product Pro", windows: [{ name: "7d", remaining: 38, resetsAt: new Date(NOW + 3600000).toISOString() }] };
+	const reading = cardReading(card, NOW);
+	assert.match(compactLabel(card, reading, en, 100), /…ct Pro ███░░░░░/);
+	assert.match(compactLabel(card, reading, en, 70, 2), /…Pro ×2 ██░░░ 38% 1h\/7d/);
+	assert.equal(compactLabel(card, reading, en, 45), "Very…Pro 38% 1h");
+});
 
 test("reset countdown rounds days and hours to one decimal", () => {
 	const day = 86_400_000;
@@ -22,7 +31,7 @@ test("reset countdown rounds days and hours to one decimal", () => {
 		const card = { provider: "demo", windows: [{ used: 20, resetsAt }] };
 		for (const [locale, text] of [[zh, `${chinese}后重置`], [en, `resets in ${english}`]] as const) {
 			assert.ok(footerLabel(card, NOW, locale).endsWith(text), text);
-			assert.ok(cardDetailLines(card, NOW, locale).some(line => line.endsWith(text)), text);
+			assert.ok(cardDetailLines(card, NOW, locale).some(line => line.includes(`${text} (`) && line.endsWith(")")), text);
 		}
 	}
 });
@@ -71,6 +80,23 @@ test("windowRemaining: unlimited/wallet/out-of-range/remaining precedence", () =
 	assert.equal(windowRemaining({ amount: 4, limit: 10 }), undefined); // no used/remaining: never fabricate a reading
 });
 
+test("a standalone quota group is visible without becoming an account limit", () => {
+	const group = { name: "Weekly", group: true, aside: true, used: 90, resetsAt: new Date(NOW + 3600000).toISOString() };
+	const [card] = parseCards({ data: [{ provider: "demo", windows: [group] }] });
+	const reading = cardReading(card, NOW);
+	assert.equal(reading.limiting, undefined);
+	assert.equal(reading.alert, false);
+	assert.match(footerLabel(card, NOW, en), /Weekly .*10% left · resets in 1h/);
+	assert.match(compactLabel(card, reading, zh), /额度组 .*10% 1h\/7d/);
+	assert.match(cardDetailLines(card, NOW, en).join(" "), /10% left/);
+	for (const other of [{ used: 20 }, { used: 0, notReadSince: "reset" }]) {
+		assert.equal(cardReading({ ...card, windows: [group, other] }, NOW).percent, windowRemaining(other));
+	}
+	for (const windows of [[group, group], [{ ...group, group: false }], [{ ...group, lane: "special" }]]) {
+		assert.equal(cardReading({ ...card, windows }, NOW).percent, undefined);
+	}
+});
+
 test("cardReading: bottleneck minimum; lane/text rows excluded", () => {
 	const card = {
 		provider: "c1",
@@ -115,6 +141,30 @@ test("tierTone / bar: D-Hub bands and block glyphs", () => {
 	assert.equal(bar(4.98), "▏░░░░░░░"); // tiny-but-nonzero stays visible
 	assert.equal(bar(0), "░░░░░░░░");
 	assert.equal(bar(Infinity), "∞∞∞");
+});
+
+test("window rows align by terminal cells with a single space before local time", () => {
+	const resetsAt = new Date(NOW + 3600000).toISOString();
+	const card = { provider: "demo", windows: [
+		{ name: "5h", remaining: 100, resetsAt, display: "extra" },
+		{ name: "每周额度", remaining: 9.25, resetsAt },
+		{ name: "Daily", remaining: 38, resetsAt: new Date(NOW + 12 * 3600000).toISOString() },
+	] };
+	for (const s of [zh, en]) {
+		const tones: string[] = [];
+		const rows = cardDetailLines(card, NOW, s, (tone, text) => { tones.push(tone); return text; })
+			.filter(line => line.includes(" ("));
+		assert.equal(rows.length, 3);
+		const reset = s.resetCountdown(s === zh ? "1 小时" : "1h");
+		assert.ok(rows[1].includes(`${reset} (`));
+		assert.ok(rows.every(line => /\S \(/u.test(line) && line === line.trimEnd()));
+		for (const marker of [/█/, /\(/]) {
+			assert.equal(new Set(rows.map(line => visibleWidth(line.slice(0, line.search(marker))))).size, 1);
+		}
+		assert.deepEqual(tones, ["success", "error", "accent", "error", "warning"]);
+		const stale = cardDetailLines({ ...card, error: "old" }, NOW, s, tone => tone);
+		assert.equal(stale.filter(line => line === "muted").length, 3);
+	}
 });
 
 test("compact footer and details agree on the limiting window and local reset", () => {
