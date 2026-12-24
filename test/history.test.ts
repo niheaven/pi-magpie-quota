@@ -16,7 +16,7 @@ test("gateway estimates distinguish routed tokens, capacity, API value and daily
 	] }] });
 	const text = cardDetailLines(card, now, en).join(" ");
 	assert.match(text, /Daily spend €1.25/);
-	assert.match(text, /12,000 tokens +Routed by gateway 3,000 tokens/);
+	assert.match(text, /12,000 tokens · Routed by gateway 3,000 tokens/);
 	assert.match(text, /Window at API prices \$43.25/);
 	assert.doesNotMatch(text, /999/);
 	assert.doesNotMatch(cardDetailLines({ ...card, error: "offline" }, now, en).join(" "), /tokens|Daily spend|API prices/);

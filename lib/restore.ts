@@ -7,19 +7,21 @@ function restore(w: MagpieWindow, input: unknown) {
 	const first = w.samples?.[0];
 	if (!first || !Array.isArray(input) || w.rolls) return;
 	const reset = seconds(w.resetsAt);
-	const earlier = [];
+	const earlier: { at: number; left: number }[] = [];
 	for (const point of input.filter(isRec)) {
 		if (seconds(point.resetsAt) !== reset) continue;
 		const at = seconds(point.at) * 1000;
 		const left = point.left;
 		if (!(at < Math.floor(first.at / 1000) * 1000) || typeof left !== "number" || !(left >= 0 && left <= 100)) continue;
+		if (at <= (earlier.at(-1)?.at ?? 0)) continue;
+		if (w.startsAt && at < Date.parse(w.startsAt)) continue;
 		const start = seconds(point.start);
 		if (start <= at / 1000 && typeof point.start === "string") w.startsAt ??= point.start;
-		if (w.startsAt && at < Date.parse(w.startsAt)) continue;
-		if (at <= (earlier.at(-1)?.at ?? 0)) continue;
 		earlier.push({ at, left });
 	}
+	if (!earlier.length) return false;
 	w.samples = [...earlier, ...(w.samples ?? [])].slice(-12);
+	return true;
 }
 
 /** History identifies accounts by provider and lowercased user only. */
@@ -40,11 +42,13 @@ export async function restoreHistory(card: MagpieCard, cards: MagpieCard[], scop
 		const matches = body.data.filter(isRec).filter(c => c.provider === card.provider && typeof c.user === "string" && c.user.toLowerCase() === user);
 		if (matches.length !== 1 || !Array.isArray(matches[0].lines)) return;
 		const lines = matches[0].lines.filter(isRec);
+		let restored = false;
 		for (const w of card.windows ?? []) {
 			if (!w.name || card.windows?.filter(other => other.name === w.name).length !== 1) continue;
 			const found = lines.filter(line => line.name === w.name);
-			if (found.length === 1) restore(w, found[0].points);
+			if (found.length === 1 && restore(w, found[0].points)) restored = true;
 		}
+		return restored;
 	} catch {
 		// Older gateways and restricted keys may only provide live readings.
 	}

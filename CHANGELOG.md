@@ -3,6 +3,23 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-24
+
+### Added
+
+- Use Right or Enter to open a card or route, Left to return to the previous selection and Esc to close the menu.
+- The trend shows its first and last readings, sample span and latest change. A hint appears while the second reading is pending.
+
+### Changed
+
+- Card details group account information and quota windows. Compact usage rows distinguish normal, slightly fast and excessive consumption.
+- Open details update when history arrives, keeping the selected action in focus.
+
+### Fixed
+
+- Failed history requests can be retried by reopening or refreshing the card.
+- Group summaries prioritize the group that triggered an alert. Refresh feedback in `/magpie current` ignores changes to unrelated cards.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added

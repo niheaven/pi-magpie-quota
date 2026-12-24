@@ -212,7 +212,7 @@ test("window rows align by terminal cells with a single space before local time"
 		for (const marker of [/█/, /\(/]) {
 			assert.equal(new Set(rows.map(line => visibleWidth(line.slice(0, line.search(marker))))).size, 1);
 		}
-		assert.deepEqual(tones, ["success", "error", "accent", "error", "warning"]);
+		assert.deepEqual(tones, ["success", "error", "accent", "error", "warning", "error"]);
 		const stale = cardDetailLines({ ...card, error: "old" }, NOW, s, tone => tone);
 		assert.equal(stale.filter(line => line === "muted").length, 3);
 	}

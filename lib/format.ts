@@ -103,9 +103,10 @@ export function cardReading(card: MagpieCard, now = Date.now()): CardReading {
 function groupReading(card: MagpieCard, stale: boolean, now: number): CardReading {
 	const groups = card.windows?.filter(w => w.group && w.aside && !w.extra && !w.lane && windowRemaining(w) !== undefined);
 	if (!groups?.length || balanceText(card)) return { stale, alert: false };
-	const [groupWindow] = groups.sort((a, b) => (windowRemaining(a) ?? Infinity) - (windowRemaining(b) ?? Infinity) || resetTime(a, now) - resetTime(b, now));
+	const alerted = stale ? [] : groups.filter(groupAlert);
+	const [groupWindow] = (alerted.length ? alerted : groups).sort((a, b) => (windowRemaining(a) ?? Infinity) - (windowRemaining(b) ?? Infinity) || resetTime(a, now) - resetTime(b, now));
 	const at = resetTime(groupWindow, now);
-	return { stale, alert: !stale && groups.some(groupAlert), groupWindow, groupCount: groups.length, percent: windowRemaining(groupWindow),
+	return { stale, alert: alerted.length > 0, groupWindow, groupCount: groups.length, percent: windowRemaining(groupWindow),
 		resetsInMs: Number.isFinite(at) ? at - now : undefined };
 }
 
@@ -238,7 +239,7 @@ export function compactLabel(card: MagpieCard, reading: CardReading, s: Strings 
 }
 
 function balanceText(card: MagpieCard) {
-	return card.balance ?? card.windows?.map(walletText).find(Boolean);
+	return card.balance ?? card.windows?.map(w => walletText(w)).find(Boolean);
 }
 
 /** Full quota label for the card browser. */
@@ -290,7 +291,10 @@ function cardInfo(card: MagpieCard, now: number, s: Strings, stale: boolean) {
 	lines.push(`${s.readAt}${timestamp(card.readAt, now, s)}${stale ? s.staleMark : ""}`);
 	if (card.asOf) lines.push(`${s.asOf}${timestamp(card.asOf, now, s)}`);
 	if (card.lastServedAt) lines.push(`${s.activity}${timestamp(card.lastServedAt, now, s)}`);
-	if (!stale) lines.push(...balanceTrend(card, now, s));
+	if (!stale) {
+		const trend = balanceTrend(card, now, s);
+		if (trend.length) lines.push(`─ ${s.analysis}`, ...trend);
+	}
 	if (card.error) lines.push(`${s.error}${card.error}`);
 	return lines;
 }
@@ -311,10 +315,17 @@ function spark(values: number[]) {
 	return values.map(n => "▁▂▃▄▅▆▇█"[range ? Math.round((n - min) / range * 7) : 3]).join("");
 }
 
+function quantity(n: number, s: Strings) {
+	return n.toLocaleString(s.locale, { maximumSignificantDigits: 17 });
+}
+
 function balanceTrend(card: MagpieCard, now: number, s: Strings) {
 	const lines: string[] = [];
-	if (card.balancePoints && card.balancePoints.length >= 2) lines.push(`${s.trend} ${spark(card.balancePoints)}`);
-	if (card.perDay && card.perDay > 0) lines.push(`${s.perDay} ${card.trendCurrency ?? ""}${Number(card.perDay.toPrecision(4))}`);
+	if (card.balancePoints && card.balancePoints.length >= 2) {
+		const points = card.balancePoints;
+		lines.push(`${s.trend} ${spark(points)}  ${quantity(points[0], s)} → ${quantity(points[points.length - 1], s)}`);
+	}
+	if (card.perDay && card.perDay > 0) lines.push(`${s.perDay} ${card.trendCurrency ?? ""}${quantity(Number(card.perDay.toPrecision(4)), s)}`);
 	const depletion = Date.parse(card.balanceRunsOut ?? "");
 	if (depletion > now) {
 		const duration = countdown(depletion - now, s);
@@ -333,18 +344,19 @@ function projection(w: MagpieWindow, now: number) {
 	if (Number.isFinite(end) && end > now) return end;
 }
 
-function estimates(w: MagpieWindow, now: number, s: Strings) {
+function estimates(w: MagpieWindow, now: number, s: Strings, paint: Paint) {
 	const lines: string[] = [];
 	const reset = Date.parse(w.resetsAt ?? "");
 	if (w.notReadSince || reset <= now) return lines;
 	if (w.capacity && w.capacity > 0) lines.push(`${s.capacity} ${w.capacity.toLocaleString(s.locale)} tokens`);
 	if (w.routedTokens !== undefined && w.routedTokens >= 0) lines.push(`${s.routedTokens} ${w.routedTokens.toLocaleString(s.locale)} tokens`);
-	if (w.apiValue && w.apiValue > 0) lines.push(`${s.apiValue} $${Number(w.apiValue.toPrecision(4))}`);
-	if (reset > now) lines.push(...recentUsage(w, reset, now, s));
-	return lines.map(line => `  ${line}`);
+	if (w.apiValue && w.apiValue > 0) lines.push(`${s.apiValue} $${quantity(Number(w.apiValue.toPrecision(4)), s)}`);
+	const summary = lines.length ? [lines.join(" · ")] : [];
+	if (reset > now) summary.push(...recentUsage(w, reset, now, s, paint));
+	return summary.map(line => `  ${line}`);
 }
 
-function pace(w: MagpieWindow, reset: number, now: number, s: Strings) {
+function pace(w: MagpieWindow, reset: number, now: number, s: Strings, paint: Paint) {
 	const left = windowRemaining(w);
 	if (w.rolls || left === undefined || left === Infinity) return [];
 	const period = shortWindow(w.name);
@@ -355,32 +367,44 @@ function pace(w: MagpieWindow, reset: number, now: number, s: Strings) {
 	if (!(start <= at && at < reset && Number.isFinite(start))) return [];
 	const elapsed = (at - start) * 100 / (reset - start);
 	const used = 100 - left;
-	return [`${s.elapsed} ${bar(elapsed)} ${pct(elapsed)}`, `${s.consumed} ${bar(used)} ${pct(used)} · ${used > elapsed ? s.ahead : s.onPace}`];
+	const lead = used - elapsed;
+	let grade = s.onPace;
+	if (lead >= 10) grade = paint("error", `⚠ ${s.ahead}`);
+	else if (lead >= 5) grade = paint("warning", s.slight);
+	return [`${s.elapsed} ${pct(elapsed)} · ${s.consumed} ${pct(used)} · ${grade}`];
 }
 
 function burn(w: MagpieWindow, s: Strings) {
 	const points = w.samples ?? [];
 	if (points.length < 2) return [];
-	const lines = [`${s.trend} ${spark(points.map(p => p.left))}`];
 	const first = points[0];
-	const last = points.at(-1);
-	if (!last || first.left === last.left) return lines;
+	const last = points[points.length - 1];
 	const elapsed = last.at - first.at;
+	const lines = [`${s.trend} ${spark(points.map(p => p.left))}  ${pct(first.left)} → ${pct(last.left)} (${countdown(elapsed, s)})`];
+	if (first.left === last.left) return lines;
 	if (w.rolls || elapsed < 300000 || points.some((p, i) => i && p.left > points[i - 1].left)) return lines;
 	const rate = (first.left - last.left) * 3600000 / elapsed;
 	lines.push(`${s.rate} ${Number(rate.toPrecision(3))} ${s.points}/${s.hour.trim()} · ${Number((rate * 24).toPrecision(3))} ${s.points}/${s.day.trim()}`);
 	return lines;
 }
 
-function recentUsage(w: MagpieWindow, reset: number, now: number, s: Strings) {
-	const lines = [...pace(w, reset, now, s), ...burn(w, s)];
+function recentUsage(w: MagpieWindow, reset: number, now: number, s: Strings, paint: Paint) {
+	const trend = burn(w, s);
+	const lines = [...pace(w, reset, now, s, paint)];
 	const last = w.samples?.at(-1);
 	const prior = w.samples?.at(-2);
+	if (last && !prior) lines.push(paint("muted", `${s.collecting} (1/2)`));
 	if (last && prior) {
 		const change = Math.round((last.left - prior.left) * 100) / 100;
-		if (change) lines.push(`${change > 0 ? "↑" : "↓"}${Math.abs(change)} ${s.points}`);
+		const delta = `${Math.abs(change)} ${s.points}`;
+		let changeText = paint("muted", `→ ${s.flat}`);
+		if (change > 0) changeText = paint("success", `↑${delta}`);
+		else if (change < 0) changeText = paint("error", `↓${delta}`);
+		lines.push(`${trend[0]} · ${changeText}`);
 		const end = projection(w, now);
-		if (end) lines.push(end >= reset ? s.lasting : `${s.projected} ${countdown(end - now, s)}`);
+		const rate = trend.slice(1);
+		if (end) rate.push(end >= reset ? s.lasting : `${s.projected} ${countdown(end - now, s)}`);
+		if (rate.length) lines.push(rate.join(" · "));
 	}
 	return lines;
 }
@@ -390,17 +414,18 @@ type Paint = (tone: Tone, text: string) => string;
 /** Pad plain text before applying the host theme. */
 export function cardDetailLines(card: MagpieCard, now = Date.now(), s: Strings = S, paint: Paint = (_, text) => text): string[] {
 	const reading = cardReading(card, now);
-	const lines = cardInfo(card, now, s, reading.stale);
+	const lines = [`─ ${s.accountSection}`, ...cardInfo(card, now, s, reading.stale)];
 	if (!reading.stale && card.previousLimit && reading.limiting?.name) lines.push(`${s.changed} ${gatewayLabel(card.previousLimit, s)} → ${gatewayLabel(reading.limiting.name, s)}`);
 	const rows = (card.windows ?? []).map(w => windowRow(w, now, s));
 	if (!rows.length && card.kind !== "balance" && !card.balance) lines.push(s.noWindows);
 	const names = rows.reduce((max, row) => Math.max(max, visibleWidth(row.name)), 0);
 	const values = rows.reduce((max, row) => Math.max(max, visibleWidth(row.value)), 0);
 	const times = rows.reduce((max, row) => Math.max(max, visibleWidth(row.reset)), 0);
+	if (rows.length) lines.push(`─ ${s.windowsSection}`);
 	for (const row of rows) {
 		const { w } = row;
 		lines.push(...renderWindow(row, { names, values, times }, reading, paint));
-		if (!reading.stale) lines.push(...estimates(w, now, s));
+		if (!reading.stale) lines.push(...estimates(w, now, s, paint));
 		if (!reading.stale && (shared(w) || groupAlert(w))) lines.push(...windowNotes(w, now, s).map(note => paint("error", note)));
 	}
 	return lines;
@@ -419,9 +444,9 @@ function renderWindow(row: ReturnType<typeof windowRow>, widths: { names: number
 	return reading.stale ? lines.map(text => paint("muted", text)) : lines;
 }
 
-function walletText(w: MagpieWindow): string | undefined {
+function walletText(w: MagpieWindow, s = S): string | undefined {
 	if (w.balanceText) return w.balanceText;
-	if (w.balance !== undefined) return `${w.balance}${w.unit ? ` ${w.unit}` : ""}`;
+	if (w.balance !== undefined) return `${quantity(w.balance, s)}${w.unit ? ` ${w.unit}` : ""}`;
 }
 
 function resetDetails(w: MagpieWindow, now: number, s: Strings) {
@@ -438,7 +463,7 @@ function windowExtras(w: MagpieWindow, value: string, s: Strings) {
 	const details: string[] = [];
 	const display = gatewayLabel(w.display ?? "", s);
 	if (display && display !== s.unlimited && display !== value) details.push(display);
-	const wallet = gatewayLabel(walletText(w) ?? "", s);
+	const wallet = gatewayLabel(walletText(w, s) ?? "", s);
 	if (wallet && wallet !== display && wallet !== value) {
 		const namedBalance = w.name?.toLowerCase() === "balance";
 		details.push(namedBalance ? wallet : s.wallet(wallet));
@@ -455,7 +480,7 @@ function windowRow(w: MagpieWindow, now: number, s: Strings) {
 	const details = windowExtras(w, value, s);
 	if (!value) value = details.shift() ?? s.unknown;
 	const meter = w.amount !== undefined && w.limit !== undefined
-		? `  ${s.amount(w.amount, w.limit, w.unit ?? "")}` : undefined;
+		? `  ${s.amount(quantity(w.amount, s), quantity(w.limit, s), w.unit ?? "")}` : undefined;
 	const extra = details.length ? s.sepSemi + details.join(s.sepSemi) : "";
 	return { w, name, remaining, value, extra, meter, ...resetDetails(w, now, s) };
 }

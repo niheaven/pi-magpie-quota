@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { lastActivity, readCards, type CardsSnapshot, type MagpieCard } from "./lib/cards.ts";
 import { cardDetailLines, cardName, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, timestamp, visibleCards } from "./lib/format.ts";
 import { readRoute, routeLines, type RouteScope } from "./lib/route.ts";
+import { selectDetails } from "./lib/details.ts";
 import { restoreHistory } from "./lib/restore.ts";
 import { S } from "./lib/i18n.ts";
 
@@ -46,7 +47,7 @@ async function showRoute(ctx: ExtensionContext, scope: RouteScope, state: Select
 	if (scope !== state.scope) return S.close;
 	const lines = await routeLines(scope, S);
 	if (scope.signal.aborted || scope !== state.scope) return S.close;
-	return ctx.ui.select(S.routeTitle, [...lines, S.close], { signal: scope.signal });
+	return selectDetails(ctx, S.routeTitle, () => [...lines, S.close], scope.signal, undefined, { actions: [S.close] });
 }
 
 function menuRows(ctx: ExtensionContext, cards: MagpieCard[], lastRouted?: string) {
@@ -64,8 +65,10 @@ async function browse(ctx: ExtensionContext, snapshot: CardsSnapshot, state: Sel
 	const options = [...rows];
 	if (scope?.session) options.push(S.routeTitle);
 	options.push(S.refresh, S.close);
+	let selected: string | undefined;
 	while (!signal.aborted) {
-		const choice = await ctx.ui.select(title, options, { signal });
+		const choice = await selectDetails(ctx, title, () => options, signal, undefined, { selected });
+		selected = choice;
 		if (signal.aborted || !choice || choice === S.close) return;
 		if (choice === S.refresh) return S.refresh;
 		const detail = choice === S.routeTitle && scope
@@ -75,29 +78,47 @@ async function browse(ctx: ExtensionContext, snapshot: CardsSnapshot, state: Sel
 	}
 }
 
+function peerRows(ctx: ExtensionContext, card: MagpieCard, cards: MagpieCard[], peers: MagpieCard[]) {
+	if (peers.length < 2) return [];
+	return [`${S.peers} (${peers.length})`, ...peers.map(peer =>
+		`${peer === card ? "▸" : " "} ${cards.indexOf(peer) + 1}. ${label(ctx, peer, false)}`)];
+}
+
+function cardActions(card: MagpieCard, cards: MagpieCard[], scope: RouteScope, state: Selection) {
+	const actions: string[] = [];
+	if (scope.session && current(cards, scope.asked, state.lastRouted).card === card) actions.push(S.routeTitle);
+	if (!card.lastServedAt && card.kind !== "balance" && card.windows?.length) actions.push(S.lookupActivity);
+	return actions;
+}
+
 async function showCard(ctx: ExtensionContext, card: MagpieCard, cards: MagpieCard[], state: Selection) {
 	const { scope } = state;
 	if (!scope) return S.close;
-	warmHistory(state, scope, card, cards);
+	const pending = warmHistory(state, scope, card, cards, true);
 	const peers = cards.filter(c => c.provider === card.provider);
-	const now = Date.now();
-	const lines = cardDetailLines(card, now, S, (tone, text) => ctx.ui.theme.fg(tone, text));
-	if (peers.length > 1) {
-		lines.push(`${S.peers} (${peers.length})`);
-		for (const peer of peers) {
-			const number = cards.indexOf(peer) + 1;
-			lines.push(`${peer === card ? "▸" : " "} ${number}. ${label(ctx, peer, false)}`);
-		}
-	}
+	const lines = peerRows(ctx, card, cards, peers);
 	const title = S.cardTitle(cardName(card));
-	const select = () => ctx.ui.select(title, [...lines, S.refresh, S.close], { signal: scope.signal });
-	if (!card.lastServedAt && card.kind !== "balance" && card.windows?.length) lines.push(S.lookupActivity);
-	const choice = await select();
-	if (choice !== S.lookupActivity || scope.signal.aborted || scope !== state.scope) return choice;
-	const time = await lastActivity(card, peers, scope);
-	if (scope.signal.aborted || scope !== state.scope) return S.close;
-	lines[lines.length - 1] = S.activity + (time ? timestamp(time, Date.now(), S) : S.unknown);
-	return select();
+	const options = () => [
+		...cardDetailLines(card, Date.now(), S, (tone, text) => ctx.ui.theme.fg(tone, text)),
+		...lines, S.refresh, S.close,
+	];
+	const actions = cardActions(card, cards, scope, state);
+	lines.push(...actions);
+	actions.push(S.refresh, S.close);
+	let selected: string | undefined;
+	while (!scope.signal.aborted && scope === state.scope) {
+		const choice = await selectDetails(ctx, title, options, scope.signal, pending, { selected, actions });
+		if (choice === S.routeTitle) {
+			const result = await showRoute(ctx, scope, state);
+			if (result === S.close) return result;
+			selected = choice;
+		} else if (choice === S.lookupActivity) {
+			const time = await lastActivity(card, peers, scope);
+			selected = S.activity + (time ? timestamp(time, Date.now(), S) : S.unknown);
+			lines[lines.indexOf(choice)] = selected;
+		} else return choice;
+	}
+	return S.close;
 }
 
 interface Selection {
@@ -109,7 +130,7 @@ interface Selection {
 	pendingHeader?: string;
 	pendingRoute?: ReturnType<typeof readRoute>;
 	recover?: boolean;
-	history?: Set<string>;
+	history?: Map<string, { cycle: string; card: MagpieCard; request?: ReturnType<typeof restoreHistory>; success?: boolean }>;
 	repaint?: () => void;
 	revision: number;
 }
@@ -117,7 +138,7 @@ interface Selection {
 function bindScope(state: Selection, next: RouteScope) {
 	const old = state.scope;
 	if (!old || old.session !== next.session || old.asked !== next.asked || old.root !== next.root || old.key !== next.key) {
-		state.history = new Set();
+		state.history = new Map();
 		state.scope = next;
 		state.pendingRoute = undefined;
 		state.lastRouted = undefined;
@@ -197,12 +218,21 @@ async function refresh(ctx: ExtensionContext, state: Selection, force = false) {
 	return { ...snapshot, cards };
 }
 
-function warmHistory(state: Selection, scope: RouteScope, card: MagpieCard, cards: MagpieCard[]) {
-	if (!card.windows?.some(w => w.name && !w.rolls && w.samples?.length === 1)) return;
-	const id = JSON.stringify([card.provider, card.user]);
-	if (state.history?.has(id)) return;
-	state.history?.add(id);
-	void restoreHistory(card, cards, scope);
+function warmHistory(state: Selection, scope: RouteScope, card: MagpieCard, cards: MagpieCard[], opening = false) {
+	const history = state.history;
+	const windows = card.windows?.filter(w => w.name && !w.rolls && w.samples?.length);
+	if (!history || !windows?.length || cardReading(card).stale) return;
+	const id = JSON.stringify([card.provider, card.user, card.from, card.kind]);
+	const cycle = JSON.stringify(windows.map(w => [w.name, w.resetsAt]));
+	const prior = history.get(id);
+	if (prior?.card === card && prior.request) return prior.request;
+	if (prior?.cycle === cycle && (prior.success || (prior.card === card && !opening))) return;
+	const request = restoreHistory(card, cards, scope);
+	history.set(id, { cycle, card, request });
+	void request.then(success => {
+		if (history.get(id)?.request === request) history.set(id, { cycle, card, success });
+	});
+	return request;
 }
 
 function refreshFeedback(ctx: ExtensionContext, snapshot: CardsSnapshot, previous: MagpieCard[]) {
@@ -230,8 +260,10 @@ async function openCards(ctx: ExtensionContext, state: Selection, args: string) 
 	while (!signal.aborted) {
 		const snapshot = await refresh(ctx, state, !direct || previous !== undefined);
 		if (!snapshot || signal.aborted) return;
-		if (previous) refreshFeedback(ctx, snapshot, previous);
-		previous = snapshot.cards;
+		const selected = current(snapshot.cards, ctx.model?.id ?? "", state.lastRouted).card;
+		const cards = direct ? snapshot.cards.filter(c => c === selected) : snapshot.cards;
+		if (previous) refreshFeedback(ctx, { ...snapshot, cards }, previous);
+		previous = cards;
 		const choice = await (direct ? showCurrent(ctx, snapshot, state) : browse(ctx, snapshot, state));
 		if (choice !== S.refresh) return;
 	}

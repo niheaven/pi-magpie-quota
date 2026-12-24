@@ -27,6 +27,38 @@ function host(t, lookup) {
 }
 const reply = (route, session = 'demo & session') => Response.json({ session, route });
 
+test('keyboard enters cards and routes, goes back one level and retains focus', async t => {
+	const h = host(t, () => reply(route));
+	h.emit('session_start'); await tick();
+	let view;
+	h.ctx.ui.custom = factory => new Promise(resolve => {
+		view = factory({ requestRender() {} }, h.ctx.ui.theme, {}, value => { view.dispose(); resolve(value); });
+	});
+	const opened = h.open();
+	await tick();
+	const press = async key => { view.handleInput(`\x1b[${key}`); await tick(); };
+	const screen = () => view.render(100).join('\n');
+	await press('B');
+	const second = screen();
+	await press('C');
+	assert.ok(screen().includes(S.accountSection));
+	await press('D');
+	assert.equal(screen(), second);
+	await press('A');
+	await press('C');
+	const routeIndex = view.render(100).findIndex(line => line.includes(S.routeTitle)) - 1;
+	assert.ok(routeIndex > 0);
+	for (let i = 0; i < routeIndex; i++) await press('B');
+	const card = screen();
+	await press('C');
+	assert.ok(view.render(100)[0].includes(S.routeTitle));
+	await press('D');
+	assert.equal(screen(), card);
+	view.handleInput('\x1b');
+	await opened;
+	h.emit('session_shutdown');
+});
+
 test('restore only a successful main request from the same session and selection', async t => {
 	let response;
 	const h = host(t, () => response);
