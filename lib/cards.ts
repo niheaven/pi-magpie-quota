@@ -30,6 +30,7 @@ export interface MagpieWindow {
 	spent?: number;
 	resetsAt?: string;
 	runsOut?: number;
+	notReadSince?: string;
 	runsOutAt?: string;
 }
 
@@ -40,6 +41,9 @@ export interface MagpieCard {
 	plan?: string;
 	from?: string;
 	kind?: string;
+	lastServedAt?: string;
+	balanceRunsOut?: string;
+	trendCurrency?: string;
 	readAt?: string;
 	asOf?: string;
 	error?: string;
@@ -56,7 +60,7 @@ export class MagpieDataError extends Error {
 	}
 }
 
-const isRec = (v: unknown): v is Record<string, unknown> =>
+export const isRec = (v: unknown): v is Record<string, unknown> =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -65,7 +69,7 @@ const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : 
 // Window whitelist decoded from a table: name → expected JSON kind.
 const WINDOW_KINDS = {
 	name: "str", display: "str", balanceText: "str", unit: "str",
-	resetsAt: "str", runsOutAt: "str", lane: "str",
+	notReadSince: "str", resetsAt: "str", runsOutAt: "str", lane: "str",
 	text: "bool", unlimited: "bool", aside: "bool", extra: "bool", free: "bool",
 	balance: "num", amount: "num", limit: "num", spent: "num", runsOut: "num",
 	used: "num", remaining: "num",
@@ -93,7 +97,11 @@ function parseCard(value: unknown): MagpieCard | undefined {
 	const provider = str(value.provider);
 	if (!provider) return; // no identity → cannot be matched to a model, skip
 	const card: MagpieCard = { provider };
-	for (const key of ["name", "user", "plan", "from", "kind", "readAt", "asOf", "error", "balance"] as const) {
+	if (isRec(value.balanceTrend)) {
+		card.balanceRunsOut = str(value.balanceTrend.runsOut);
+		card.trendCurrency = str(value.balanceTrend.currency);
+	}
+	for (const key of ["name", "user", "plan", "from", "kind", "lastServedAt", "readAt", "asOf", "error", "balance"] as const) {
 		const text = str(value[key]);
 		if (text !== undefined) card[key] = text;
 	}
@@ -113,6 +121,31 @@ export function parseCards(payload: unknown): MagpieCard[] {
 		if (card) cards.push(card);
 	}
 	return cards;
+}
+
+/** Statusline may omit accounts. Never infer identity from order or a partial name. */
+export async function lastActivity(card: MagpieCard, peers: MagpieCard[], scope: { root: string; key: string; signal: AbortSignal }) {
+	if (card.lastServedAt || card.kind === "balance" || !card.windows?.length) return card.lastServedAt;
+	const matches = (other: Record<string, unknown> | MagpieCard) => other.provider === card.provider
+		&& other.user === card.user && other.from === card.from && (!card.kind || other.kind === card.kind);
+	if (peers.filter(matches).length !== 1) return;
+	const query = new URLSearchParams({ format: "json", only: card.provider });
+	try {
+		const res = await fetch(`${scope.root}/v1/magpie/statusline?${query}`, {
+			headers: { Authorization: `Bearer ${scope.key}`, Accept: "application/json" },
+			redirect: "error", signal: AbortSignal.any([scope.signal, AbortSignal.timeout(3000)]),
+		});
+		if (!res.ok) return;
+		const body: unknown = await res.json();
+		if (!isRec(body) || !Array.isArray(body.accounts)) return;
+		const accounts = body.accounts.filter(isRec).filter(matches);
+		if (accounts.length !== 1) return;
+		const time = str(accounts[0].lastServedAt);
+		if (time && Date.parse(time) <= Date.now()) return time;
+	} catch {
+		// Activity is optional. The card remains usable without it.
+		return;
+	}
 }
 
 export interface CardsSnapshot {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import register from '../index.ts';
-import { readCards } from '../lib/cards.ts';
+import { lastActivity, readCards } from '../lib/cards.ts';
 import { cardDetailLines, footerLabel } from '../lib/format.ts';
 import { en, S } from '../lib/i18n.ts';
 
@@ -66,9 +66,31 @@ test('the browser hides empty duplicates but keeps every reading and one diagnos
 		ui: { theme: { fg: (_, text) => text }, setStatus(_, value) { footer = value; },
 			async select(_, options) { rows = options.slice(0, -2); return S.close; } },
 	});
-	assert.match(footer, /Plan .*0%/);
+	assert.match(footer, /Plan ░░░░░░░░ 0%/);
 	assert.equal(rows.length, 4);
 	for (const [i, name] of ['Plan', 'Wallet', 'Credit', 'other'].entries()) assert.ok(rows[i].includes(name));
+});
+
+test('account comparison fetches activity only on selection and skips ambiguous matches', async t => {
+	const data = ['one', 'two'].map((user, i) => ({ provider: 'multi', user, windows: [{ used: 10 + i }] }));
+	const lastServedAt = new Date(Date.now() - 60000).toISOString();
+	const fetch = t.mock.method(globalThis, 'fetch', async url => url.endsWith('/cards') ? Response.json({ data })
+		: Response.json({ accounts: [{ ...data[1], lastServedAt }, data[0]] }));
+	let command, detail;
+	register({ on() {}, registerCommand(_, def) { command = def; } });
+	await command.handler('', {
+		hasUI: true, model: { provider: 'magpie', id: 'multi/item', baseUrl: 'https://accounts.invalid' },
+		modelRegistry: { getProviderAuth: async () => ({ auth: { apiKey: 'test' } }) },
+		ui: { theme: { fg: (_, text) => text }, setStatus() {}, async select(title, rows) {
+			if (title === S.cardListTitle) { assert.equal(fetch.mock.callCount(), 1); return rows[1]; }
+			detail = rows.join(' '); return S.close;
+		} },
+	});
+	for (const text of [S.peers, '90%', '89%', S.activity]) assert.ok(detail.includes(text));
+	assert.equal(fetch.mock.callCount(), 2);
+	const scope = { root: 'https://accounts.invalid', key: 'test', signal: new AbortController().signal };
+	assert.equal(await lastActivity(data[1], [data[1], data[1]], scope), undefined);
+	assert.equal(fetch.mock.callCount(), 2);
 });
 
 test('routing, menu selection and model changes agree even with delayed responses', async t => {
@@ -91,7 +113,7 @@ test('routing, menu selection and model changes agree even with delayed response
 	assert.equal(status, S.noCard);
 	emit('after_provider_response', response);
 	await tick();
-	assert.ok(status.endsWith(S.lastRoute));
+	assert.ok(status.endsWith(' ↪'));
 	let dialogs = 0;
 	ctx.ui.select = async (_, rows) => {
 		if (++dialogs === 1) {
@@ -99,7 +121,7 @@ test('routing, menu selection and model changes agree even with delayed response
 			assert.ok(rows[0].endsWith(S.lastRoute));
 			return rows[2];
 		}
-		assert.ok(rows.includes(S.channel + 'beta'));
+		assert.ok(rows.includes(`${S.channel}beta`));
 		return S.close;
 	};
 	await command.handler('', ctx);

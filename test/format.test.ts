@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MagpieDataError, parseCards } from "../lib/cards.ts";
-import { bar, cardDetailLines, cardReading, footerLabel, isFreePlan, matchCard, tierTone, windowRemaining } from "../lib/format.ts";
+import { bar, cardDetailLines, cardReading, compactLabel, footerLabel, isFreePlan, matchCard, tierTone, windowRemaining } from "../lib/format.ts";
 import { en, pickStrings, zh } from "../lib/i18n.ts";
 
 const NOW = Date.parse("2026-12-23T04:00:00Z");
@@ -117,7 +117,58 @@ test("tierTone / bar: D-Hub bands and block glyphs", () => {
 	assert.equal(bar(Infinity), "∞∞∞");
 });
 
-test("alert: runs-out forecast within horizon, suppressed when stale", () => {
+test("compact footer and details agree on the limiting window and local reset", () => {
+	const card = { provider: "demo", name: "Demo", readAt: new Date(NOW - 180000).toISOString(), windows: [
+		{ name: "Extra", used: 100, aside: true }, { name: "5 hours", used: 62 },
+		{ name: "7 days", used: 62, resetsAt: new Date(NOW + 6.5 * 86400000).toISOString() },
+	] };
+	assert.equal(compactLabel(card, cardReading(card, NOW), zh), "Demo ███░░░░░ 38% 6.5d/7d");
+	const lines = cardDetailLines(card, NOW, en);
+	assert.ok(lines.some(l => l.includes("3m ago")));
+	const local = new Date(NOW + 6.5 * 86400000).toLocaleString("en-US", { dateStyle: "short", timeStyle: "short" });
+	assert.ok(lines.some(l => l.startsWith("▸ 7 days") && l.includes("resets in 6.5d") && l.includes(local)));
+	assert.equal(windowRemaining({ used: 0, notReadSince: "reset" }), undefined);
+});
+
+test("compact product name is independent of channel position", () => {
+	const resetsAt = new Date(NOW + 5.8 * 86400000).toISOString();
+	for (const name of ["DemoHub · Product", "Product · DemoHub", "Remote: Product · DemoHub"]) {
+		const card = { provider: "demo-hub/product", name, windows: [{ name: "Weekly", used: 62, resetsAt }] };
+		assert.equal(compactLabel(card, cardReading(card, NOW), en), "Product ███░░░░░ 38% 5.8d/7d");
+		assert.ok(footerLabel(card, NOW, en).startsWith(name));
+	}
+	const wallet = { provider: "relay/sub", from: "DemoHub", name: "Product", balance: "$12" };
+	for (const name of ["Product", "Product · DemoHub", "DemoHub · Product"]) {
+		assert.equal(compactLabel({ ...wallet, name }, cardReading(wallet)), "Product $12");
+	}
+	const unnamed = { provider: "relay/product", balance: "$12" };
+	assert.equal(compactLabel(unnamed, cardReading(unnamed)), "product $12");
+});
+
+test("compact resets only pair known periods with a real countdown", () => {
+	const resetsAt = new Date(NOW + 1800000).toISOString();
+	const render = (name: string, reset?: string) => {
+		const card = { provider: "demo/plan", name: "Plan · Tier", windows: [{ name, used: 50, resetsAt: reset }] };
+		return compactLabel(card, cardReading(card, NOW), zh);
+	};
+	assert.equal(render("5 hours", resetsAt), "Plan ████░░░░ 50% 30m/5h");
+	assert.equal(render("Team", resetsAt), "Plan ████░░░░ 50% ↻30m");
+	assert.equal(render("7d"), "Plan ████░░░░ 50% 7d");
+});
+
+test("gateway balance projections and credit expiry are distinct and hidden when stale", () => {
+	const time = new Date(NOW + 3600000).toISOString();
+	const [card] = parseCards({ data: [{ provider: "demo", balanceTrend: { runsOut: time }, windows: [
+		{ used: 75, runsOut: 20, runsOutAt: time, unit: "credits" },
+	] }] });
+	const lines = cardDetailLines(card, NOW, en).join(" ");
+	assert.match(lines, /Expiring in 1h: 20 credits/);
+	assert.match(lines, /Balance projected to run out in 1h/);
+	assert.match(lines, /≤25% remaining/);
+	assert.doesNotMatch(cardDetailLines({ ...card, error: "old" }, NOW, en).join(" "), /projected|⚠/);
+});
+
+test("alert: expiration within horizon, suppressed when stale", () => {
 	const burning = {
 		provider: "p", name: "P",
 		windows: [{ name: "w", used: 10, runsOut: 100, runsOutAt: "2026-12-25T04:00:00Z" }],
@@ -158,7 +209,7 @@ test("strings: English footer and detail keep the same semantics", () => {
 	assert.equal(footerLabel(held, NOW, en), "Y paused");
 	const lines = cardDetailLines(plan, later, en);
 	assert.ok(lines.some(l => l.startsWith("read at: ")));
-	assert.ok(lines.some(l => l.startsWith("Team: ")));
+	assert.ok(lines.some(l => l.startsWith("▸ Team: ")));
 	assert.ok(lines.some(l => l.includes("resets in 3h")));
 });
 

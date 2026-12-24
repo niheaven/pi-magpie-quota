@@ -4,7 +4,7 @@
  * pi-tsgw extensions/magpie/{summary,view}.ts.
  */
 import type { MagpieCard, MagpieWindow } from "./cards.ts";
-import { S, type Strings } from "./i18n.ts";
+import { en, S, type Strings } from "./i18n.ts";
 
 /**
  * A model belongs to the card whose `provider/` is the longest prefix of its id.
@@ -51,7 +51,7 @@ function isText(w: MagpieWindow) {
 
 /** Window remaining percent; Infinity = unlimited, undefined = unknown (a wallet without a limit has no percentage). */
 export function windowRemaining(window: MagpieWindow): number | undefined {
-	if (isText(window)) return;
+	if (isText(window) || window.notReadSince) return;
 	if (window.unlimited) return Infinity;
 	if ((window.balance !== undefined || window.balanceText) && !(window.limit !== undefined && window.limit > 0)) return;
 	const used = window.used;
@@ -63,6 +63,7 @@ export function windowRemaining(window: MagpieWindow): number | undefined {
 
 export interface CardReading {
 	percent?: number;
+	limiting?: MagpieWindow;
 	resetsInMs?: number;
 	stale: boolean;
 	alert: boolean;
@@ -80,35 +81,36 @@ export function cardReading(card: MagpieCard, now = Date.now()): CardReading {
 	const stale = Boolean(card.error || card.asOf) || agedOut;
 	if (card.held || card.needsAccessKey) return { stale, alert: false };
 	// Independent lanes and extra-spend rows are not the account's shared limit.
-	const windows = (card.windows ?? []).filter(w => !w.lane && !w.extra && !isText(w));
+	const windows = (card.windows ?? []).filter(shared);
 	const percents = windows.map(windowRemaining);
 	const percent = percents.length && percents.every(p => p !== undefined) ? Math.min(...percents) : undefined;
-	let resetsInMs: number | undefined;
-	let alert = false;
-	for (const [index, window] of windows.entries()) {
-		if (percent !== undefined && percents[index] === percent && window.resetsAt) {
-			const at = Date.parse(window.resetsAt);
-			if (Number.isFinite(at) && at > now && (resetsInMs === undefined || at - now < resetsInMs))
-				resetsInMs = at - now;
-		}
-		if (windowAlert(window, now)) alert = true;
-	}
+	const limiting = percent === undefined ? undefined : windows.filter((_, i) => percents[i] === percent)
+		.sort((a, b) => resetTime(a, now) - resetTime(b, now))[0];
+	const at = limiting && resetTime(limiting, now);
 	return {
-		percent,
-		resetsInMs,
-		stale,
-		alert: alert && !stale,
+		percent, limiting, stale,
+		resetsInMs: at && Number.isFinite(at) ? at - now : undefined,
+		alert: !stale && windows.some(w => low(w) || expiry(w, now) !== undefined),
 	};
 }
 
-/** A limiting window is alarming at ≤25% left, or when its spend forecast burns out within the horizon. */
-function windowAlert(window: MagpieWindow, now: number): boolean {
-	if (window.aside || window.free) return false;
-	const remaining = windowRemaining(window);
-	if (remaining !== undefined && remaining <= ALERT_REMAIN_PCT) return true;
-	const runsOutAt = window.runsOutAt ? Date.parse(window.runsOutAt) : Number.NaN;
-	return (window.used ?? 0) > 0 && (window.runsOut ?? 0) > 0 && Number.isFinite(runsOutAt)
-		&& runsOutAt > now && runsOutAt - now < EXPIRY_HORIZON_MS && window.runsOutAt !== window.resetsAt;
+function shared(w: MagpieWindow) {
+	return !w.lane && !w.extra && !w.aside && !isText(w);
+}
+
+function resetTime(w: MagpieWindow, now: number) {
+	const time = Date.parse(w.resetsAt ?? "");
+	return time > now ? time : Infinity;
+}
+
+function low(w: MagpieWindow) {
+	return !w.free && (windowRemaining(w) ?? Infinity) <= ALERT_REMAIN_PCT;
+}
+
+// RunsOutAt describes expiring credits, independent of the balance trend.
+function expiry(w: MagpieWindow, now: number) {
+	const at = Date.parse(w.runsOutAt ?? "");
+	if (!w.free && (w.runsOut ?? 0) > 0 && at > now && at - now < EXPIRY_HORIZON_MS && at !== Date.parse(w.resetsAt ?? "")) return at - now;
 }
 
 /** Round minutes up so an imminent reset never reads as zero. Show hours and days to the nearest tenth. */
@@ -142,7 +144,7 @@ export function isFreePlan(card: MagpieCard): boolean {
 	return FREE_PLAN_WORDS.some(word => text.includes(word));
 }
 
-/** Block progress bar of `width` cells for a remaining fraction (0..1 / Infinity). */
+/** Eight cells by default, scaled to the remaining percentage. */
 export function bar(remaining: number, width = 8): string {
 	if (remaining === Infinity) return "∞".repeat(Math.min(3, width));
 	const filled = Math.max(0, Math.min(width, Math.round((remaining / 100) * width)));
@@ -150,7 +152,56 @@ export function bar(remaining: number, width = 8): string {
 	return `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
 }
 
-/** Footer label: card balance text first, then bottleneck percent; balance-type cards fall back to a wallet window. */
+const segments = new Intl.Segmenter();
+function short(text: string, max: number) {
+	const clean = text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
+	const parts = Array.from(segments.segment(clean), part => part.segment);
+	return parts.length > max ? parts.slice(0, max - 1).join("") + "…" : clean;
+}
+
+function productName(card: MagpieCard) {
+	const ids = card.provider.split("/");
+	const product = ids.at(-1) || card.provider;
+	if (!card.name) return product;
+	const normalize = (part: string) => part.toLowerCase().replace(/[\s._-]+/gu, "");
+	const parts = card.name.split(/\s*[·|:：/]\s*|\s+[-–—]\s+/u);
+	if (parts.length === 1) return card.name;
+	const channels = [card.from ?? "", ids[0]].map(normalize);
+	const names = parts.filter(part => !channels.includes(normalize(part)));
+	return names.find(part => normalize(part) === normalize(product)) ?? (names.join(" · ") || product);
+}
+
+function shortWindow(name = "") {
+	const period = name.trim().toLowerCase().replace(/^(\d+)\s*(?:hours?|小时)$/, "$1h")
+		.replace(/^(\d+)\s*(?:days?|天)$/, "$1d").replace(/^(?:weekly|每周|周额度)$/, "7d")
+		.replace(/^(?:daily|每日)$/, "1d");
+	return /^[1-9]\d*[mhd]$/.test(period) ? period : "";
+}
+
+function resetLabel({ limiting, resetsInMs }: CardReading) {
+	const period = shortWindow(limiting?.name);
+	if (!resetsInMs) return period;
+	const left = countdown(resetsInMs, en);
+	return period ? `${left}/${period}` : `↻${left}`;
+}
+
+/** Show the product in the footer. Keep full card names in the browser. */
+export function compactLabel(card: MagpieCard, reading: CardReading, s: Strings = S) {
+	const name = short(productName(card), 18);
+	if (card.held || card.needsAccessKey) return `${name} ${card.held ? s.held : s.noKey}`;
+	const { percent, stale, alert } = reading;
+	let mark = alert ? s.alertMark : "";
+	if (stale) mark = s.staleMark;
+	if (percent === undefined) return `${name} ${short(balanceText(card) ?? s.unknown, 16)}${mark}`;
+	if (percent === Infinity) return `${name} ∞${mark}`;
+	return [name, bar(percent), pct(percent), resetLabel(reading)].filter(Boolean).join(" ") + mark;
+}
+
+function balanceText(card: MagpieCard) {
+	return card.balance ?? card.windows?.map(walletText).find(Boolean);
+}
+
+/** Full quota label for the card browser. */
 export function footerLabel(card: MagpieCard, now = Date.now(), s: Strings = S): string {
 	const name = cardName(card);
 	if (card.held) return `${name} ${s.held}`;
@@ -160,17 +211,34 @@ export function footerLabel(card: MagpieCard, now = Date.now(), s: Strings = S):
 	if (stale) mark = s.staleMark;
 	else if (alert) mark = s.alertMark;
 	if (percent === undefined) {
-		if (card.balance) return `${name} ${card.balance}${mark}`;
-		const wallet = card.windows?.find(w => w.balanceText || w.balance !== undefined);
-		return `${name} ${wallet ? walletText(wallet) : s.unknown}${mark}`;
+		return `${name} ${balanceText(card) ?? s.unknown}${mark}`;
 	}
 	const value = percent === Infinity ? "∞" : pct(percent);
 	const reset = resetsInMs === undefined || percent === Infinity ? "" : s.resetIn(countdown(resetsInMs, s));
 	return s.footerQuota(name, bar(percent), value, reset, mark);
 }
 
-/** /magpie detail: identity, timings, errors, balance and every window — one card, self-contained. */
-export function cardDetailLines(card: MagpieCard, now = Date.now(), s: Strings = S): string[] {
+function localTime(at: number, s: Strings) {
+	return new Date(at).toLocaleString(s.locale, { dateStyle: "short", timeStyle: "short" });
+}
+
+function timestamp(value: string | undefined, now: number, s: Strings) {
+	const at = Date.parse(value ?? "");
+	if (!Number.isFinite(at)) return s.notProvided;
+	if (at > now) return localTime(at, s);
+	const age = now - at < 60_000 ? s.justNow : s.ago(countdown(now - at, s));
+	return `${age} · ${localTime(at, s)}`;
+}
+
+function windowNotes(w: MagpieWindow, now: number, s: Strings) {
+	const notes: string[] = [];
+	if (low(w)) notes.push(s.low);
+	const expires = expiry(w, now);
+	if (expires) notes.push(s.expiry(`${w.runsOut} ${w.unit ?? ""}`.trim(), countdown(expires, s)));
+	return notes.map(note => `  ⚠ ${note}`);
+}
+
+function cardInfo(card: MagpieCard, now: number, s: Strings, stale: boolean) {
 	const lines: string[] = [];
 	if (card.name && card.name !== card.provider) lines.push(`${s.channel}${card.provider}`);
 	if (card.kind) lines.push(`${s.kind}${card.kind}`);
@@ -179,12 +247,26 @@ export function cardDetailLines(card: MagpieCard, now = Date.now(), s: Strings =
 	if (card.balance) lines.push(`${s.balance}${card.balance}`);
 	if (card.held) lines.push(s.heldNote);
 	if (card.needsAccessKey) lines.push(s.noKeyNote);
-	lines.push(`${s.readAt}${card.readAt ?? s.notProvided}`);
-	if (card.asOf) lines.push(`${s.asOf}${card.asOf}`);
+	lines.push(`${s.readAt}${timestamp(card.readAt, now, s)}${stale ? s.staleMark : ""}`);
+	if (card.asOf) lines.push(`${s.asOf}${timestamp(card.asOf, now, s)}`);
+	if (card.lastServedAt) lines.push(`${s.activity}${timestamp(card.lastServedAt, now, s)}`);
+	const depletion = Date.parse(card.balanceRunsOut ?? "");
+	if (!stale && depletion > now) lines.push([card.trendCurrency, s.forecast(countdown(depletion - now, s)), localTime(depletion, s)].filter(Boolean).join(" · "));
 	if (card.error) lines.push(`${s.error}${card.error}`);
+	return lines;
+}
+
+/** Card detail uses local times and the same limiting window as the footer. */
+export function cardDetailLines(card: MagpieCard, now = Date.now(), s: Strings = S): string[] {
+	const reading = cardReading(card, now);
+	const lines = cardInfo(card, now, s, reading.stale);
 	const windows = card.windows;
 	if (windows == null || !windows.length) lines.push(s.noWindows);
-	for (const w of windows ?? []) lines.push(windowLine(w, now, s));
+	for (const w of windows ?? []) {
+		const prefix = reading.limiting === w && reading.percent !== Infinity ? "▸ " : "";
+		lines.push(prefix + windowLine(w, now, s));
+		if (reading.alert && shared(w)) lines.push(...windowNotes(w, now, s));
+	}
 	return lines;
 }
 
@@ -196,7 +278,8 @@ function walletText(w: MagpieWindow): string | undefined {
 function windowLine(w: MagpieWindow, now: number, s: Strings): string {
 	const name = w.name ?? s.unnamedWindow;
 	const details: string[] = [];
-	if (w.display) details.push(w.display);
+	if (w.notReadSince) details.push(s.unread);
+	else if (w.display) details.push(w.display);
 	const remaining = windowRemaining(w);
 	if (remaining === Infinity) details.push(s.unlimited);
 	else if (remaining !== undefined) details.push(`${bar(remaining)} ${s.remainingShort(pct(remaining))}`);
@@ -207,7 +290,8 @@ function windowLine(w: MagpieWindow, now: number, s: Strings): string {
 		details.push(s.amount(w.amount, w.limit, w.unit ?? ""));
 	if (w.resetsAt) {
 		const at = Date.parse(w.resetsAt);
-		details.push(Number.isFinite(at) && at > now ? s.resetCountdown(countdown(at - now, s)) : s.resetAt(w.resetsAt));
+		if (Number.isFinite(at)) details.push(s.resetAt(localTime(at, s)));
+		if (at > now) details.push(s.resetCountdown(countdown(at - now, s)));
 	}
 	return `${name}${s.sepName}${details.join(s.sepSemi)}`;
 }

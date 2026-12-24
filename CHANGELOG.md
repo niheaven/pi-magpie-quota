@@ -3,6 +3,17 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- Recover the last successful route for the selected model from the Pi session. Inspect redacted routing attempts, timings and failure counts in `/magpie`.
+- Compare cards from the same provider and inspect the limiting window, reading age, alert reasons, account activity and balance forecasts.
+
+### Changed
+
+- The compact footer shows the product, remaining percentage and reset countdown alongside the window duration when known.
+
 ## [0.2.0] - 2026-12-23
 
 ### Changed
