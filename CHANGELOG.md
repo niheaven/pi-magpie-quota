@@ -3,11 +3,15 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.4] - 2026-12-25
 
 ### Added
 
 - Route details show the turn’s API cost, input and output tokens when the gateway records usage.
+
+### Changed
+
+- Window details no longer repeat the low-quota note; the quota bar already marks it in red.
 
 ## [0.3.3] - 2026-12-24
 

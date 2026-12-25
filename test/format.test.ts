@@ -383,7 +383,6 @@ test("window rows align by terminal cells with a single space before local time"
             "success",
             "error",
             "accent",
-            "error",
             "warning",
             "error",
         ]);
@@ -493,7 +492,14 @@ test("gateway balance projections and credit expiry are distinct and hidden when
                 provider: "demo",
                 balanceTrend: { runsOut: time },
                 windows: [
-                    { used: 75, runsOut: 20, runsOutAt: time, unit: "credits" },
+                    {
+                        used: 75,
+                        runsOut: 20,
+                        runsOutAt: time,
+                        unit: "credits",
+                        group: true,
+                        alertAt: 70,
+                    },
                 ],
             },
         ],
@@ -501,7 +507,7 @@ test("gateway balance projections and credit expiry are distinct and hidden when
     const lines = cardDetailLines(card, NOW, en).join(" ");
     assert.match(lines, /Expiring in 1h: 20 credits/);
     assert.match(lines, /Balance projected to run out in 1h/);
-    assert.match(lines, /≤25% remaining/);
+    assert.match(lines, /Group usage reached 70%/);
     assert.doesNotMatch(
         cardDetailLines({ ...card, error: "old" }, NOW, en).join(" "),
         /projected|⚠/,

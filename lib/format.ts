@@ -390,8 +390,7 @@ export function timestamp(value: string | undefined, now: number, s: Strings) {
 
 function windowNotes(w: MagpieWindow, now: number, s: Strings) {
     const notes: string[] = [];
-    if (low(w))
-        notes.push(groupAlert(w) ? `${s.threshold} ${w.alertAt}%` : s.low);
+    if (low(w) && groupAlert(w)) notes.push(`${s.threshold} ${w.alertAt}%`);
     const expires = expiry(w, now);
     if (expires)
         notes.push(
