@@ -451,7 +451,7 @@ function spark(values: number[]) {
         .join("");
 }
 
-function quantity(n: number, s: Strings) {
+export function quantity(n: number, s: Strings) {
     return n.toLocaleString(s.locale, { maximumSignificantDigits: 17 });
 }
 

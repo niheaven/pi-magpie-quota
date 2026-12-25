@@ -1,4 +1,5 @@
 import { isRec } from "./cards.ts";
+import { quantity } from "./format.ts";
 import type { Strings } from "./i18n.ts";
 
 export interface RouteScope {
@@ -64,6 +65,59 @@ function decode(value: unknown, asked: string) {
 
 type Route = NonNullable<ReturnType<typeof decode>>;
 
+function money(value: unknown) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? value
+        : 0;
+}
+
+// A route id names exactly one turn, so one cached answer per id is enough.
+let lastCost: { id: number; text: string } | undefined;
+
+async function costLine(scope: RouteScope, id: number, s: Strings) {
+    if (lastCost?.id === id) return lastCost.text;
+    let text: string | undefined;
+    try {
+        const res = await fetch(
+            `${scope.root}/v1/magpie/usage/requests?route=${id}&limit=50`,
+            {
+                headers: {
+                    Authorization: `Bearer ${scope.key}`,
+                    Accept: "application/json",
+                },
+                signal: AbortSignal.any([
+                    scope.signal,
+                    AbortSignal.timeout(2000),
+                ]),
+                redirect: "error",
+            },
+        );
+        if (!res.ok) return;
+        const body: unknown = await res.json();
+        if (!isRec(body) || !Array.isArray(body.rows)) return;
+        let cost = 0;
+        let input = 0;
+        let output = 0;
+        let found = false;
+        for (const row of body.rows) {
+            if (!isRec(row)) continue;
+            cost += money(row.cost);
+            input += money(row.in);
+            output += money(row.out);
+            found = true;
+        }
+        if (found && cost > 0)
+            text =
+                `${s.turnCost}${s.sepName}$` +
+                `${quantity(Number(cost.toPrecision(4)), s)} · ` +
+                `${quantity(input, s)}→${quantity(output, s)}`;
+    } catch {
+        // Older gateways record no usage rows for a route.
+    }
+    lastCost = text ? { id, text } : undefined;
+    return text;
+}
+
 function failureSummary(route: Route, s: Strings) {
     const counts = new Map<string, number>();
     for (const t of route.tries) {
@@ -96,6 +150,10 @@ export async function routeLines(
         lines.push(`${s.firstToken}${s.sepName}${route.ttft} ms`);
     if (route.ms !== undefined)
         lines.push(`${s.totalTime}${s.sepName}${route.ms} ms`);
+    if (route.id) {
+        const spend = await costLine(scope, route.id, s);
+        if (spend) lines.push(spend);
+    }
     if (route.tries.length)
         lines.push(s.attempts + s.sepName + route.tries.length);
     const summary = failureSummary(route, s);

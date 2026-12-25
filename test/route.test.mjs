@@ -193,32 +193,39 @@ test("a new header wins over late history even when the turn immediately settles
 test("route detail is on demand, redacted and limited to safe fields", async (t) => {
     const direct = { ...route, asked: "alpha/item" };
     const h = host(t, (params) =>
-        params.has("id")
+        params.has("route")
             ? Response.json({
-                  route: {
-                      ...direct,
-                      routing: "weighted",
-                      ms: 650,
-                      ttft_ms: 80,
-                      error: "secret",
-                      tries: [
-                          {
-                              model: "beta/item",
-                              status: 429,
-                              fail: "rate",
-                              account: "secret",
-                              who: "secret",
-                          },
-                          {
-                              model: "alpha/item",
-                              status: 200,
-                              error: "secret",
-                              fail: "secret",
-                          },
-                      ],
-                  },
+                  rows: [
+                      { cost: 0.0035665, in: 5002, out: 1158 },
+                      { cost: 0.0004, in: 10, out: 5 },
+                  ],
               })
-            : reply(direct),
+            : params.has("id")
+              ? Response.json({
+                    route: {
+                        ...direct,
+                        routing: "weighted",
+                        ms: 650,
+                        ttft_ms: 80,
+                        error: "secret",
+                        tries: [
+                            {
+                                model: "beta/item",
+                                status: 429,
+                                fail: "rate",
+                                account: "secret",
+                                who: "secret",
+                            },
+                            {
+                                model: "alpha/item",
+                                status: 200,
+                                error: "secret",
+                                fail: "secret",
+                            },
+                        ],
+                    },
+                })
+              : reply(direct),
     );
     h.ctx.model.id = direct.asked;
     let detail;
@@ -232,8 +239,11 @@ test("route detail is on demand, redacted and limited to safe fields", async (t)
         return S.routeTitle;
     };
     await h.open();
-    assert.equal(h.queries.length, 2);
+    assert.equal(h.queries.length, 3);
     assert.deepEqual(h.queries[1].params, { id: "42", redact: "1" });
+    assert.deepEqual(h.queries[2].params, { route: "42", limit: "50" });
+    assert.ok(detail.includes(`${S.turnCost}${S.sepName}$0.003966`));
+    assert.ok(detail.includes("5,012→1,163"));
     for (const text of [
         "alpha/item",
         "beta/item",
